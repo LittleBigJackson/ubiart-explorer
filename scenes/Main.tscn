@@ -1,0 +1,24 @@
+[gd_scene format=3 uid="uid://cxgktmmfku471"]
+
+[ext_resource type="Script" uid="uid://cmy1ncm8nu0vd" path="res://scripts/CSharp/Main.cs" id="1_elqb8"]
+[ext_resource type="PackedScene" uid="uid://cuaeb58jdedft" path="res://scenes/AnimationPreview.tscn" id="2_rvslj"]
+
+[node name="Node2D" type="Node2D" unique_id=784214378]
+
+[node name="Control" type="Control" parent="." unique_id=1854906104]
+layout_mode = 3
+anchors_preset = 0
+offset_right = 40.0
+offset_bottom = 40.0
+script = ExtResource("1_elqb8")
+
+[node name="PreviewViewportContainer" type="SubViewportContainer" parent="Control" unique_id=1219840668]
+layout_mode = 0
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="PreviewViewport" type="SubViewport" parent="Control/PreviewViewportContainer" unique_id=686747542]
+handle_input_locally = false
+render_target_update_mode = 4
+
+[node name="AnimationPreview" parent="Control/PreviewViewportContainer/PreviewViewport" unique_id=1742986863 instance=ExtResource("2_rvslj")]

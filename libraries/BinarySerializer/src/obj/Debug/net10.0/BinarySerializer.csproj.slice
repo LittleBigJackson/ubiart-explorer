@@ -1,0 +1,221 @@
+[project]
+project=BinarySerializer.csproj
+language=C#
+lastDtbSucceeded
+
+[sliceDimensions]
+TargetFramework=net10.0
+
+[properties]
+AssemblyName=BinarySerializer
+BaseIntermediateOutputPath=obj/
+BaseOutputPath=bin/
+DebugSymbols=true
+HotReloadBrowserToolsEnabled=false
+IntermediateOutputPath=obj/Debug/net10.0/
+MaxSupportedLangVersion=14.0
+Optimize=false
+OutputType=Library
+ProjectAssetsFile=<PATH>obj/project.assets.json
+RootNamespace=BinarySerializer
+TargetFramework=net10.0
+TargetFrameworkIdentifier=.NETCoreApp
+TargetFrameworkVersion=v10.0
+TargetPath=<PATH>bin/Debug/net10.0/BinarySerializer.dll
+TargetRefPath=<PATH>obj/Debug/net10.0/ref/BinarySerializer.dll
+TemporaryDependencyNodeTargetIdentifier=net10.0
+
+[commandLineArguments]
+/noconfig
+/unsafe-
+/checked-
+/nowarn:1701,1702,1701,1702,8002
+/fullpaths
+/nostdlib+
+/errorreport:prompt
+/warn:10
+/define:TRACE;DEBUG;NET;NET10_0;NETCOREAPP;NET5_0_OR_GREATER;NET6_0_OR_GREATER;NET7_0_OR_GREATER;NET8_0_OR_GREATER;NET9_0_OR_GREATER;NET10_0_OR_GREATER;NETCOREAPP1_0_OR_GREATER;NETCOREAPP1_1_OR_GREATER;NETCOREAPP2_0_OR_GREATER;NETCOREAPP2_1_OR_GREATER;NETCOREAPP2_2_OR_GREATER;NETCOREAPP3_0_OR_GREATER;NETCOREAPP3_1_OR_GREATER
+/highentropyva+
+/features:"InterceptorsNamespaces=;Microsoft.Extensions.Validation.Generated"
+/debug+
+/debug:portable
+/filealign:512
+/optimize-
+/out:obj/Debug/net10.0/BinarySerializer.dll
+/refout:obj/Debug/net10.0/refint/BinarySerializer.dll
+/target:library
+/warnaserror-
+/utf8output
+/deterministic+
+/langversion:9
+/warnaserror+:NU1605,SYSLIB0011
+
+[sourceFiles]
+BinaryFile/
+ Physical/
+  EncodedLinearFile.cs
+  LinearFile.cs
+  MemoryMappedFile.cs
+  PhysicalFile.cs
+ Virtual/
+  MemoryMappedStreamFile.cs
+  StreamFile.cs
+  VirtualFile.cs
+  VirtualFileMode.cs
+ BinaryFile.cs
+Context/
+ SerializerLogger/
+  EmptySerializerLogger.cs
+  FileSerializerLogger.cs
+  ISerializerLogger.cs
+  ISerializerShortLog.cs
+  MemorySerializerLogger.cs
+ Settings/
+  ISerializerSettings.cs
+  SerializerSettings.cs
+ VersionTree/VersionTree.cs
+ BinarySerializable.cs
+ BitSerializable.cs
+ Context.cs
+ Endian.cs
+ MemoryMap.cs
+ SerializableCache.cs
+DataTypes/
+ Arrays/
+  Array.cs
+  ObjectArray.cs
+ Colors/
+  Bitwise/
+   ABGR1555Color.cs
+   BaseBitwiseColor.cs
+   BGR555Color.cs
+   BGR565Color.cs
+   BGRA4441Color.cs
+   BGRA4444Color.cs
+   BGRA5551Color.cs
+   GBR655Color.cs
+   RGB555Color.cs
+   RGB565Color.cs
+   RGBA4444Color.cs
+   RGBA5551Color.cs
+  Bytewise/
+   BaseBytewiseRGBAColor.cs
+   BaseBytewiseRGBColor.cs
+   BGR888Color.cs
+   BGRA8888Color.cs
+   RGB666Color.cs
+   RGB777Color.cs
+   RGB888Color.cs
+   RGBA8888Color.cs
+  Struct/
+   BitwiseColor.cs
+   BytewiseColor.cs
+   SerializableColor.cs
+   SerializableColorHelpers.cs
+  BaseColor.cs
+  CustomColor.cs
+ Integers/
+  FixedPointInt16.cs
+  FixedPointInt32.cs
+  FixedPointInt8.cs
+  Q16_16.cs
+  Q8_8.cs
+  UInt24.cs
+  UQ4_4.cs
+Exceptions/
+ BinarySerializableException.cs
+ ContextException.cs
+ MissingPreValueException.cs
+ PointerException.cs
+ SerializerMissingCurrentPointerException.cs
+ UnsupportedDataTypeException.cs
+ UnsupportedFormatVersionException.cs
+Helpers/
+ BitHelpers.cs
+ ByteArrayExtensions.cs
+ CastTo.cs
+ SignedNumberRepresentation.cs
+IO/
+ BinaryProcessor/
+  Checksum/
+   BigEndianChecksum16Processor.cs
+   Checksum16Processor.cs
+   Checksum32Processor.cs
+   Checksum8Processor.cs
+   ChecksumCRC32Processor.cs
+   ChecksumCustomCRC32Processor.cs
+   ChecksumProcessor.cs
+   ChecksumXOR8Processor.cs
+  DataLength/
+   DataLengthProcessor.cs
+   UserDefinedValueProcessor.cs
+  Xor/
+   Xor8Processor.cs
+   XorArrayProcessor.cs
+   XorProcessor.cs
+  BinaryProcessor.cs
+  BinaryProcessorFlags.cs
+  CalculatedValueProcessor.cs
+ Encoding/
+  IStreamEncoder.cs
+  ProcessorEncoder.cs
+  RNC2Encoder.cs
+  StreamEncoderExtensions.cs
+ FileManager/
+  DefaultFileManager.cs
+  IFileManager.cs
+  PathSeparatorChar.cs
+ Reader.cs
+ StreamWrapper.cs
+ Writer.cs
+obj/Debug/net10.0/
+ .NETCoreApp,Version=v10.0.AssemblyAttributes.cs
+ BinarySerializer.AssemblyInfo.cs
+Pointer/
+ Generic/
+  Pointer.cs
+  PointerExtensions.cs
+  PointerFunctions.cs
+ Pointer.cs
+ PointerSize.cs
+SerializerObject/
+ BitSerializerObject/
+  BitDeserializer.cs
+  BitSerializer.cs
+  BitSerializerObject.cs
+ BinaryDeserializer.cs
+ BinarySerializer.cs
+ SerializerDefaults.cs
+ SerializerObject.cs
+ SizeCalculationSerializer.cs
+SystemLogger/
+ ISystemLogger.cs
+ LogLevel.cs
+ SystemLoggerExtensions.cs
+Delegates.cs
+FileFactory.cs
+
+[frameworkPacks]
+Microsoft.NETCore.App.Ref
+
+[metadataReferences]
+<NUGET>/jetbrains.annotations/2025.2.0/lib/netstandard2.0/JetBrains.Annotations.dll
+
+[analyzerReferences]
+<NETSDK>/Sdks/Microsoft.NET.Sdk/analyzers/
+ Microsoft.CodeAnalysis.CSharp.NetAnalyzers.dll
+ Microsoft.CodeAnalysis.NetAnalyzers.dll
+
+[sdkAnalyzerConfigPolicy]
+Microsoft.NET.Sdk/analyzers
+
+[analyzerConfigFiles]
+../../../.editorconfig
+obj/Debug/net10.0/BinarySerializer.GeneratedMSBuildEditorConfig.editorconfig
+
+[projectReferences]
+
+[capabilities]
+NativeAOT
+Pack
+SupportsHotReload

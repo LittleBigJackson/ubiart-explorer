@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>9</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SharpCompress" Version="0.40.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\BinarySerializer.Audio\src\BinarySerializer.Audio.csproj" />
+    <ProjectReference Include="..\..\BinarySerializer\src\BinarySerializer.csproj" />
+  </ItemGroup>
+
+</Project>

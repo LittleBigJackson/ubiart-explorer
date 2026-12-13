@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "dgSpecHash": "UIrl0bMQDCc=",
+  "success": true,
+  "projectFilePath": "C:\\Users\\jrodr\\OneDrive\\Documents\\ubiart-explorer\\libraries\\BinarySerializer\\src\\BinarySerializer.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\jrodr\\.nuget\\packages\\jetbrains.annotations\\2025.2.0\\jetbrains.annotations.2025.2.0.nupkg.sha512",
+    "C:\\Users\\jrodr\\.nuget\\packages\\microsoft.netcore.platforms\\1.1.0\\microsoft.netcore.platforms.1.1.0.nupkg.sha512",
+    "C:\\Users\\jrodr\\.nuget\\packages\\netstandard.library\\2.0.3\\netstandard.library.2.0.3.nupkg.sha512",
+    "C:\\Users\\jrodr\\.nuget\\packages\\nullable\\1.3.1\\nullable.1.3.1.nupkg.sha512"
+  ],
+  "logs": []
+}

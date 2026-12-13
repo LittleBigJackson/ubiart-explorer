@@ -1,0 +1,13 @@
+[gd_scene format=3 uid="uid://cuaeb58jdedft"]
+
+[ext_resource type="Script" uid="uid://bb6unymtq5k6c" path="res://scenes/AnimationPreview.cs" id="1_28d3a"]
+
+[node name="AnimationPreview" type="Node3D" unique_id=1742986863]
+script = ExtResource("1_28d3a")
+
+[node name="Camera3D" type="Camera3D" parent="." unique_id=422285195]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 5)
+
+[node name="CharacterMesh" type="MeshInstance3D" parent="." unique_id=1241901244]
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=1881829496]
