@@ -36,9 +36,38 @@ public partial class SceneExplorer : Control
 	static readonly Color SubSceneColor = new(0.9f, 0.7f, 0.2f, 0.30f);
 	static readonly Color FriezeColor = new(0.4f, 0.9f, 0.4f, 0.70f);
 
+	// What a frieze is for. Level-design and atmosphere friezes are not part of the plain picture:
+	// the game draws them through light / fog buffers this viewer does not have, so by default they
+	// are hidden (toggles below) instead of showing up as white or grey fills.
+	enum FriezeClass { Normal, LevelDesign, Atmosphere }
+
+	static FriezeClass ClassifyFrieze(string config)
+	{
+		string t = config.Replace('\\', '/').ToLowerInvariant();
+
+		if (t.Contains("/ldfrieze/") || t.Contains("invisible") || t.Contains("/collision"))
+			return FriezeClass.LevelDesign;
+
+		if (t.Contains("/atmosphericeffect/") || t.Contains("simplecolor_fill") || t.Contains("haloscrollfill") ||
+			t.Contains("firescrollfill") || t.Contains("particlesuspension"))
+			return FriezeClass.Atmosphere;
+
+		return FriezeClass.Normal;
+	}
+
+	// Light-like friezes are additive in the game (god rays, light surfaces, halos).
+	static bool IsAdditiveSource(string source)
+	{
+		string t = source.ToLowerInvariant();
+		return t.Contains("/lightsurface/") || t.Contains("godray") || t.Contains("haloscrollfill");
+	}
+
 	// One entry: an actor, a sub-scene actor or a frieze, plus its 3D node.
 	sealed class Item
 	{
+		public FriezeClass Class;
+		public bool HasModel;               // actor drawn from its skeleton / pack / animation (not a placeholder box)
+		public string ModelInfo = "";
 		public string Name = "";
 		public string Source = "";          // template (.tpl) or frieze config (.fcg) path
 		public AssetKind SourceKind;
@@ -50,6 +79,9 @@ public partial class SceneExplorer : Control
 		public bool IsLogic;                // sound / trigger / camera / fx-resolver actors with no sprite
 		public bool NoGeometry;             // frieze with no baked mesh (collision-only or unknown layout): not drawn
 		public float X, Y, Z, ScaleX = 1f, ScaleY = 1f, Angle;
+		public ActorModel? Model;           // posed actor (kept so it can be animated)
+		public int Priority;                // render priority of its surfaces
+		public int LastTick = -1;           // animation tick the mesh was last built for
 
 		public Node3D? Node;
 		public MeshInstance3D? Body;
@@ -80,6 +112,13 @@ public partial class SceneExplorer : Control
 	CheckBox _showFriezes = null!;
 	CheckBox _showLogic = null!;
 	CheckBox _showActors = null!;
+	CheckBox _showAtmos = null!;
+	CheckBox _showLd = null!;
+	bool _loadingActors;
+	ActorLoader? _actorLoader;
+	CheckBox _animate = null!;
+	double _animClock;
+	int _animCursor;
 	CheckBox _ortho = null!;
 	Label _zLabel = null!;
 	HSlider _zSlider = null!;
@@ -123,6 +162,9 @@ public partial class SceneExplorer : Control
 		var open = new Button { Text = "Open .isc.ckd" };
 		open.Pressed += () => _dialog.PopupCentered(new Vector2I(900, 600));
 		bar.AddChild(open);
+		var copy = new Button { Text = "Copy info", TooltipText = "Copy the text of the info box to the clipboard" };
+		copy.Pressed += () => DisplayServer.ClipboardSet(_info.Text);
+		bar.AddChild(copy);
 		var back = new Button { Text = "Back" };
 		back.Pressed += () => { if (ReturnScenePath.Length > 0) GetTree().ChangeSceneToFile(ReturnScenePath); };
 		bar.AddChild(back);
@@ -183,9 +225,26 @@ public partial class SceneExplorer : Control
 		_showLogic = new CheckBox { Text = "Logic actors", ButtonPressed = false, TooltipText = "Sound, triggers, cameras, light/post-process helpers" };
 		_showLogic.Toggled += _ => Refresh();
 		toggles.AddChild(_showLogic);
-		_showActors = new CheckBox { Text = "Actor boxes", ButtonPressed = false, TooltipText = "Actors are not rendered yet, only placeholder boxes. Off = friezes only (a selected actor is still shown)." };
+		_showActors = new CheckBox { Text = "Actor boxes", ButtonPressed = false, TooltipText = "Placeholder boxes for actors that have no drawable model (posed actors always show)." };
 		_showActors.Toggled += _ => Refresh();
 		toggles.AddChild(_showActors);
+
+		var toggles2 = new HBoxContainer();
+		left.AddChild(toggles2);
+		_showAtmos = new CheckBox { Text = "Fog / light friezes", ButtonPressed = true, TooltipText = "Fog, god rays, light surfaces, colour fills, tinted and blended with the colour / opacity stored in the scene. Not the game's light buffers, so an approximation." };
+		_showAtmos.Toggled += _ => Refresh();
+		toggles2.AddChild(_showAtmos);
+		_showLd = new CheckBox { Text = "Level-design friezes", ButtonPressed = false, TooltipText = "Invisible grounds, collision and debug fills (ldfrieze/...). Never visible in the game." };
+		_showLd.Toggled += _ => Refresh();
+		toggles2.AddChild(_showLd);
+		var loadActors = new Button { Text = "Load actors", TooltipText = "Pose every actor from its template (skeleton + pack + default animation, frame 0)" };
+		loadActors.Pressed += () => LoadActors(true);
+		toggles2.AddChild(loadActors);
+
+		var toggles3 = new HBoxContainer();
+		left.AddChild(toggles3);
+		_animate = new CheckBox { Text = "Animate actors", ButtonPressed = false, TooltipText = "Plays each posed actor's default animation. Only actors in view are updated, a few per frame." };
+		toggles3.AddChild(_animate);
 
 		_filter = new LineEdit { PlaceholderText = "Filter by name or template" };
 		_filter.TextChanged += _ => Refresh();
@@ -209,8 +268,10 @@ public partial class SceneExplorer : Control
 		};
 		left.AddChild(_preview);
 
-		_info = new Label { AutowrapMode = TextServer.AutowrapMode.Arbitrary, CustomMinimumSize = new Vector2(0, 90) };
-		left.AddChild(_info);
+		_info = new Label { AutowrapMode = TextServer.AutowrapMode.Arbitrary, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		var infoScroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 150), HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+		infoScroll.AddChild(_info);
+		left.AddChild(infoScroll);
 
 		BuildView(root);
 
@@ -485,11 +546,12 @@ public partial class SceneExplorer : Control
 			FriezeVertex v = frieze.Vertices[i];
 			positions[i] = new Vector3(v.X, v.Y, v.Z);
 			uvs[i] = new Vector2(v.U, v.V);
+			// vertex colour times the frieze's own colour factor (fog / light / fill friezes get their tint and opacity there)
 			colors[i] = new Color(
-				((v.Argb >> 16) & 0xFF) / 255f,
-				((v.Argb >> 8) & 0xFF) / 255f,
-				(v.Argb & 0xFF) / 255f,
-				((v.Argb >> 24) & 0xFF) / 255f);
+				((v.Argb >> 16) & 0xFF) / 255f * frieze.ColorR,
+				((v.Argb >> 8) & 0xFF) / 255f * frieze.ColorG,
+				(v.Argb & 0xFF) / 255f * frieze.ColorB,
+				((v.Argb >> 24) & 0xFF) / 255f * frieze.ColorA);
 
 			min = new Vector3(Mathf.Min(min.X, v.X), Mathf.Min(min.Y, v.Y), Mathf.Min(min.Z, v.Z));
 			max = new Vector3(Mathf.Max(max.X, v.X), Mathf.Max(max.Y, v.Y), Mathf.Max(max.Z, v.Z));
@@ -593,6 +655,7 @@ public partial class SceneExplorer : Control
 	void ApplyTexture(Item item, Texture2D? texture)
 	{
 		if (item.Body == null || item.Material == null) return;
+		if (item.HasModel) return;   // posed actors keep their own mesh and textures
 
 		item.Texture = texture;
 
@@ -707,7 +770,7 @@ public partial class SceneExplorer : Control
 			if (!item.Shown || item.Node == null || !item.Node.Visible) continue;
 
 			Transform3D inverse = item.Node.GlobalTransform.AffineInverse();
-			Vector3 localOrigin = inverse * origin;
+			Vector3 localOrigin = inverse * origin - item.Center;
 			Vector3 localDirection = inverse.Basis * direction;
 
 			// Thin boxes are hard to hit, so give every item a minimum pick size.
@@ -768,6 +831,7 @@ public partial class SceneExplorer : Control
 
 	public override void _Process(double delta)
 	{
+		AnimateActors(delta);
 		PlaceTag(_selectTag, _selectedItem, alwaysShow: true);
 		PlaceTag(_hoverTag, ReferenceEquals(_hoverItem, _selectedItem) ? null : _hoverItem, alwaysShow: false);
 	}
@@ -824,6 +888,7 @@ public partial class SceneExplorer : Control
 		_indexed = false;
 		_assetCache.Clear();
 		_textureCache.Clear();
+		_actorLoader = null;
 		SaveSettings();
 		UpdateRootLabel();
 		ShowAssets();
@@ -890,7 +955,7 @@ public partial class SceneExplorer : Control
 				_all.Add(new Item
 				{
 					Name = f.Name, Source = f.ConfigPath, SourceKind = AssetKind.FriezeConfig,
-					IsFrieze = true, Flipped = f.WorldFlipped, Frieze = f, NoGeometry = !f.HasMesh,
+					IsFrieze = true, Flipped = f.WorldFlipped, Frieze = f, NoGeometry = !f.HasMesh, Class = ClassifyFrieze(f.ConfigPath),
 					X = f.WorldX, Y = f.WorldY, Z = f.WorldZ, ScaleX = f.WorldScaleX, ScaleY = f.WorldScaleY, Angle = f.WorldAngle
 				});
 			}
@@ -923,7 +988,11 @@ public partial class SceneExplorer : Control
 						 "cluster near the origin. Pick an entry to see its files, or press \"Load textures\".";
 
 			// Textures load automatically once the asset folder is known.
-			if (EnsureIndex()) LoadAllTextures(true);
+			if (EnsureIndex())
+			{
+				LoadAllTextures(true);
+				LoadActors(false);
+			}
 		}
 		catch (Exception e) { _info.Text = "Failed to read scene: " + e.Message; GD.PushWarning(e.ToString()); }
 	}
@@ -936,8 +1005,16 @@ public partial class SceneExplorer : Control
 
 		// Friezes without a baked mesh (collision-only or unknown layout) used to show as a
 		// whole-texture quad; now they only appear, as a small marker box, when selected.
-		a.Node.Visible = a.Shown && !a.HiddenByMaterial &&
-						 ((a.IsFrieze && !a.NoGeometry) || _showActors.ButtonPressed || ReferenceEquals(a, _selectedItem));
+		bool selected = ReferenceEquals(a, _selectedItem);
+		bool classShown = a.Class switch
+		{
+			FriezeClass.LevelDesign => _showLd.ButtonPressed,
+			FriezeClass.Atmosphere => _showAtmos.ButtonPressed,
+			_ => true
+		};
+
+		a.Node.Visible = a.Shown && !a.HiddenByMaterial && (classShown || selected) &&
+						 ((a.IsFrieze && !a.NoGeometry) || a.HasModel || _showActors.ButtonPressed || selected);
 	}
 
 	void Refresh()
@@ -988,12 +1065,35 @@ public partial class SceneExplorer : Control
 		ShowAssets();
 	}
 
+	string _itemInfo = "";
+
 	void ShowInfo()
 	{
 		if (_selectedItem == null) return;
 		var a = _selectedItem;
 		_info.Text = $"{a.Name}{(a.IsFrieze ? " (frieze)" : "")}\n{a.Source}\n" +
 					 $"pos ({a.X:F2}, {a.Y:F2}) z {a.Z:F2} scale ({a.ScaleX:F2}, {a.ScaleY:F2}) angle {a.Angle:F2}{(a.Flipped ? " flipped" : "")}";
+
+		if (a.IsFrieze && a.Class != FriezeClass.Normal)
+			_info.Text += "\n(" + (a.Class == FriezeClass.LevelDesign ? "level-design frieze" : "fog / light frieze") + ": hidden unless its toggle is on)";
+
+		if (a.ModelInfo.Length > 0)
+			_info.Text += "\n" + a.ModelInfo;
+
+		if (a.Frieze != null)
+		{
+			_info.Text += $"\ncolour factor ({a.Frieze.ColorR:F2}, {a.Frieze.ColorG:F2}, {a.Frieze.ColorB:F2}, {a.Frieze.ColorA:F2})  class {a.Class}";
+
+			if (EnsureIndex())
+			{
+				string mats = string.Join(", ", GetAssets(a.Source, a.SourceKind).Deps
+					.Where(m => m.Kind == AssetKind.Material)
+					.Select(m => m.UbiPath.Substring(m.UbiPath.LastIndexOf('/') + 1)));
+				_info.Text += "\nmaterial: " + (mats.Length > 0 ? mats : "none") +
+							  (a.Material != null ? "  blend: " + a.Material.BlendMode : "") +
+							  (a.HiddenByMaterial ? "  (HIDDEN: lighting-buffer material)" : "");
+			}
+		}
 
 		if (a.Frieze != null)
 		{
@@ -1009,6 +1109,8 @@ public partial class SceneExplorer : Control
 				_info.Text += "\nno baked mesh found (vertex-animated or unknown layout)";
 			}
 		}
+
+		_itemInfo = _info.Text;
 	}
 
 	SourceAssets GetAssets(string source, AssetKind kind)
@@ -1076,7 +1178,7 @@ public partial class SceneExplorer : Control
 		if (index < 0 || index >= _depRefs.Count) return;
 		AssetRef asset = _depRefs[index];
 
-		_info.Text = asset.UbiPath + "\n" +
+		_info.Text = (_selectedItem != null && _itemInfo.Length > 0 ? _itemInfo + "\n\n" : "") + asset.UbiPath + "\n" +
 					 (asset.Found ? asset.FilePath : "Not found under " + _assetRoot) +
 					 (asset.Ambiguous ? "\nSeveral files have this name; the one with the closest folder was used." : "");
 
@@ -1086,9 +1188,10 @@ public partial class SceneExplorer : Control
 			_info.Text += "\nThe texture could not be decoded: " + SceneTextureLoader.LastError;
 	}
 
-	Texture2D? LoadTexture(AssetRef asset)
+	Texture2D? LoadTexture(AssetRef asset) => LoadTextureFile(asset.FilePath!);
+
+	Texture2D? LoadTextureFile(string file)
 	{
-		string file = asset.FilePath!;
 
 		if (!_textureCache.TryGetValue(file, out Texture2D? texture))
 		{
@@ -1137,7 +1240,7 @@ public partial class SceneExplorer : Control
 				// backlight / frontlight fills draw white.tga into the lighting buffers, not the picture.
 				bool backlightOnly = materials.Contains("/backlight.msh") || materials.Contains("/frontlight.msh") ||
 									 first.Source.ToLowerInvariant().Contains("lightfill");
-				bool additive = materials.Contains("add");
+				bool additive = materials.Contains("add") || IsAdditiveSource(first.Source);
 
 				foreach (Item item in group)
 				{
@@ -1200,6 +1303,180 @@ public partial class SceneExplorer : Control
 	{
 		foreach (Item item in _all)
 			ApplyTexture(item, null);
+	}
+
+	// ------------------------------------------------------------------ actors
+
+	// Poses every drawable actor at frame 0 of its default animation and replaces its placeholder box.
+	async void LoadActors(bool manual)
+	{
+		if (_scene == null) { if (manual) _info.Text = "Open a scene first."; return; }
+		if (!EnsureIndex()) { if (manual) _info.Text = "Set the asset folder first (\"Asset folder...\")."; return; }
+		if (_loadingActors) return;
+
+		_loadingActors = true;
+		int version = _sceneVersion;
+
+		try
+		{
+			ActorLoader loader = _actorLoader ??= new ActorLoader(_index, LoadTextureFile);
+			int built = 0, failed = 0, step = 0;
+			var reasons = new Dictionary<string, int>();
+			var failedTemplates = new SortedSet<string>();
+
+			foreach (Item item in _all.ToList())
+			{
+				if (version != _sceneVersion) return;
+				if (item.IsFrieze || item.IsSubScene || item.IsLogic || item.HasModel || item.Source.Length == 0) continue;
+
+				ActorModel model = loader.Get(item.Source);
+
+				if (!model.Ok)
+				{
+					item.ModelInfo = "no model: " + model.Error + (model.Notes.Count > 0 ? "\n" + string.Join("\n", model.Notes) : "");
+					failed++;
+					reasons[model.Error] = reasons.TryGetValue(model.Error, out int n) ? n + 1 : 1;
+					if (model.Template != null) failedTemplates.Add(item.Source + " -> " + model.Error);
+					continue;
+				}
+
+				ApplyModel(item, model);
+				built++;
+
+				if (++step % 3 == 0)
+					await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+			}
+
+			string breakdown = string.Join("\n", reasons.OrderByDescending(r => r.Value).Take(4).Select(r => "  " + r.Value + "x " + r.Key));
+			string detail = string.Join("\n", failedTemplates.Take(6).Select(t => "  " + t));
+			string report = "Actors: " + built + " posed, " + failed + " without a model." + (breakdown.Length > 0 ? "\n" + breakdown : "") +
+							(detail.Length > 0 ? "\nTemplates with an animation component that failed:\n" + detail : "");
+
+			GD.Print(report);
+			if (manual || built > 0 || failedTemplates.Count > 0) _info.Text = report;
+		}
+		catch (Exception e)
+		{
+			_info.Text = "Actor loading failed: " + e.Message;
+			GD.PushWarning(e.ToString());
+		}
+		finally
+		{
+			_loadingActors = false;
+		}
+	}
+
+	void ApplyModel(Item item, ActorModel model)
+	{
+		if (item.Body == null || item.Node == null || model.Template == null) return;
+
+		item.Body.MaterialOverride = null;   // every surface carries its own material
+		item.Priority = Mathf.Clamp((int)Mathf.Round(item.Z * 8f), -120, 100);
+		item.Body.Mesh = BuildActorMesh(model.Draws, item.Priority);
+		item.Model = model;
+		item.HasModel = true;
+
+		Vector3 half = (model.Max - model.Min) / 2f;
+		item.Half = new Vector3(Mathf.Max(half.X, 0.05f), Mathf.Max(half.Y, 0.05f), 0.1f);
+		item.Center = (model.Max + model.Min) / 2f;
+
+		// ubi-canvas: actor scale times the template's scale, flipped when the instance or the template says so.
+		ActorTemplateInfo info = model.Template;
+		float sx = (item.ScaleX == 0f ? 1f : item.ScaleX) * info.ScaleX;
+		float sy = (item.ScaleY == 0f ? 1f : item.ScaleY) * info.ScaleY;
+		bool flip = item.Flipped ^ info.Flip;
+		item.Node.Scale = new Vector3((flip ? -1f : 1f) * sx, sy, 1f);
+
+		item.ModelInfo = "model: " + model.AnimationName + " frame 0, " + model.Draws.Count + " patches, size " +
+						 (model.Max.X - model.Min.X).ToString("F2") + " x " + (model.Max.Y - model.Min.Y).ToString("F2") +
+						 (model.Notes.Count > 0 ? "\n" + string.Join("\n", model.Notes) : "");
+
+		UpdateNodeVisible(item);
+	}
+
+	// One surface per run of patches that share a texture, in draw order (back to front); each surface
+	// gets the next render priority so Godot keeps that order.
+	static ArrayMesh BuildActorMesh(List<ActorPoser.PatchDraw> draws, int basePriority)
+	{
+		var mesh = new ArrayMesh();
+		int index = 0, surfaceCount = 0;
+
+		while (index < draws.Count)
+		{
+			Texture2D texture = draws[index].Texture;
+
+			var surface = new SurfaceTool();
+			surface.Begin(Mesh.PrimitiveType.Triangles);
+			surface.SetMaterial(new StandardMaterial3D
+			{
+				AlbedoTexture = texture,
+				ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+				CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+				Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+				RenderPriority = Mathf.Clamp(basePriority + surfaceCount, -128, 127)
+			});
+
+			while (index < draws.Count && ReferenceEquals(draws[index].Texture, texture))
+			{
+				var draw = draws[index];
+
+				for (int i = 0; i < draw.Vertices.Count; i++)
+				{
+					surface.SetUV(draw.UVs[i]);
+					surface.AddVertex(draw.Vertices[i]);
+				}
+
+				index++;
+			}
+
+			surface.Commit(mesh);
+			surfaceCount++;
+		}
+
+		return mesh;
+	}
+
+	// ------------------------------------------------------------------ actor animation
+
+	const float AnimFps = 60f;          // animation frames per second (same default as the preview)
+	const float AnimTickHz = 15f;       // how often a pose is rebuilt
+	const double AnimBudgetMs = 6.0;    // time spent rebuilding meshes per frame
+
+	// Rebuilds the meshes of posed actors that are in view for the current tick. Copies of one template
+	// share a single pose per tick (ActorModel caches it); the mesh is rebuilt per copy because its render
+	// priority comes from the copy's depth. Work is spread over frames by the time budget.
+	void AnimateActors(double delta)
+	{
+		if (_animate == null || !_animate.ButtonPressed || _scene == null) return;
+		if (_camera == null || !_camera.IsInsideTree() || _all.Count == 0) return;
+
+		_animClock += delta;
+		int tick = (int)(_animClock * AnimTickHz);
+		var clock = System.Diagnostics.Stopwatch.StartNew();
+		int total = _all.Count;
+
+		for (int n = 0; n < total; n++)
+		{
+			int index = (_animCursor + n) % total;
+			Item item = _all[index];
+
+			if (item.Model == null || item.Body == null || item.Node == null || item.LastTick == tick) continue;
+			if (!item.Node.Visible || !item.Model.CanAnimate) continue;
+			if (!_camera.IsPositionInFrustum(item.Node.GlobalPosition + new Vector3(item.Center.X, item.Center.Y, 0f))) continue;
+
+			float frame = (float)((tick / AnimTickHz * AnimFps) % item.Model.Length);
+			var draws = item.Model.PoseAt(frame);
+			item.LastTick = tick;
+
+			if (draws != null && draws.Count > 0)
+				item.Body.Mesh = BuildActorMesh(draws, item.Priority);
+
+			if (clock.Elapsed.TotalMilliseconds > AnimBudgetMs)
+			{
+				_animCursor = (index + 1) % total;
+				return;
+			}
+		}
 	}
 
 	void CheckAssets()

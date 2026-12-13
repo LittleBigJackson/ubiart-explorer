@@ -42,6 +42,9 @@ namespace UbiArtExplorer.Scenes
 		public bool HasHeader;             // false when the name/position could not be found
 		public float X, Y, Z, ScaleX = 1f, ScaleY = 1f, Angle;
 		public bool Flipped;
+		// Colour factor of the frieze instance (RGBA, 0..1): tints the whole frieze, fog and light friezes carry
+		// their look here (white.tga fills are only coloured by it). Read 52 bytes after the config path.
+		public float ColorR = 1f, ColorG = 1f, ColorB = 1f, ColorA = 1f;
 		public int Offset;                 // byte offset of the config path
 		public int HeaderOffset;           // byte offset of the name string (valid when HasHeader)
 		public int Parent = -1;            // index in SceneData.Actors of the sub-scene actor that owns this frieze, -1 = root
@@ -113,8 +116,17 @@ namespace UbiArtExplorer.Scenes
 				a.Flipped = flip == 1;
 				a.Name = Str(d, ref p);
 				if (a.Name.Length == 0 || !Printable(a.Name)) return null;
-				if (U(d, p) != 0) return null;   // non-empty UPDATEDEPENDENCYLIST not handled
+				// UPDATEDEPENDENCYLIST: count, then per entry { u32, string, u32 } (seen on enemies such as
+				// basicjacquouille, whose list holds "groundsquare_2m@2"). Skipping it keeps those actors.
+				uint dependencies = U(d, p);
 				p += 4;
+				if (dependencies > 16) return null;
+				for (uint i = 0; i < dependencies; i++)
+				{
+					p += 4;
+					Str(d, ref p);
+					p += 4;
+				}
 				a.X = F(d, p); a.Y = F(d, p + 4); a.Angle = F(d, p + 8); p += 12;
 				if (float.IsNaN(a.X) || float.IsNaN(a.Y)) return null;
 				ReadPath(d, ref p);                        // INSTANCEDATAFILE
@@ -139,6 +151,7 @@ namespace UbiArtExplorer.Scenes
 				var frieze = new SceneFrieze { ConfigPath = config, Offset = o };
 				FindFriezeHeader(d, previousEnd, o, frieze);
 				FindFriezeMesh(d, previousEnd, o, frieze);
+				ReadFriezeColor(d, end, frieze);
 
 				if (!frieze.HasHeader)
 				{
@@ -151,6 +164,19 @@ namespace UbiArtExplorer.Scenes
 				previousEnd = end;
 				o = end - 1;
 			}
+		}
+
+		// Verified on all 2406 frieze records of ju_rl_1_castle_am: four floats in 0..1 at config path end + 52.
+		static void ReadFriezeColor(byte[] d, int end, SceneFrieze frieze)
+		{
+			if (end + 68 > d.Length) return;
+
+			float r = F(d, end + 52), g = F(d, end + 56), b = F(d, end + 60), a = F(d, end + 64);
+
+			foreach (float v in new[] { r, g, b, a })
+				if (float.IsNaN(v) || v < -0.001f || v > 4f) return;
+
+			frieze.ColorR = r; frieze.ColorG = g; frieze.ColorB = b; frieze.ColorA = a;
 		}
 
 		// Path = u32 len + folder, u32 len + file, u32 id, u32 0, where the file ends in ".fcg".

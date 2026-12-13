@@ -10,3 +10,4 @@ C:\Users\jrodr\OneDrive\Documents\ubiart-explorer\libraries\BinarySerializer\src
 C:\Users\jrodr\OneDrive\Documents\ubiart-explorer\libraries\BinarySerializer\src\obj\Debug\net10.0\refint\BinarySerializer.dll
 C:\Users\jrodr\OneDrive\Documents\ubiart-explorer\libraries\BinarySerializer\src\obj\Debug\net10.0\BinarySerializer.pdb
 C:\Users\jrodr\OneDrive\Documents\ubiart-explorer\libraries\BinarySerializer\src\obj\Debug\net10.0\ref\BinarySerializer.dll
+C:\Users\jrodr\OneDrive\Documents\ubiart-explorer\libraries\BinarySerializer\src\obj\Debug\net10.0\BinarySerializer.sourcelink.json

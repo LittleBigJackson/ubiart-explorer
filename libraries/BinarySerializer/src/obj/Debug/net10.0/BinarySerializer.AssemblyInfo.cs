@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("BinarySerializer")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+8a2a68a8fb2f994544cd49e35201f317f5a44b81")]
 [assembly: System.Reflection.AssemblyProductAttribute("BinarySerializer")]
 [assembly: System.Reflection.AssemblyTitleAttribute("BinarySerializer")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
