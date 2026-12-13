@@ -463,7 +463,8 @@ public sealed class ActorPoser
 		int ownerTemplateIndex,
 		Dictionary<uint, AnimPatchBank> banksById,
 		Dictionary<uint, Texture2D> texturesByBankId,
-		List<PatchDraw> draws)
+		List<PatchDraw> draws,
+		uint entryBankId = 0)
 	{
 		if (ownerTemplateIndex < 0 ||
 			ownerTemplateIndex >= ownerBank.Templates.Length)
@@ -493,7 +494,23 @@ public sealed class ActorPoser
 			{
 			uint targetBankId = patch.BankId.StringID;
 
-			if (!banksById.TryGetValue(targetBankId, out AnimPatchBank targetBank))
+			// A patch names its bank by the PBK's own header id. Several skin banks of one actor can share
+			// that id (same atlas layout, other texture), so a lookup by id alone returns whichever was
+			// registered first. When the patch points at the PBK the animation entry itself named, use the
+			// entry's bank and texture, as the engine does.
+			AnimPatchBank? targetBank = null;
+			Texture2D? targetTexture = null;
+
+			if (entryBankId != 0 &&
+				banksById.TryGetValue(entryBankId, out AnimPatchBank? entryBank) &&
+				texturesByBankId.TryGetValue(entryBankId, out Texture2D? entryTexture) &&
+				entryBank.BankId.StringID == targetBankId)
+			{
+				targetBank = entryBank;
+				targetTexture = entryTexture;
+			}
+
+			if (targetBank == null && !banksById.TryGetValue(targetBankId, out targetBank))
 			{
 				WarnOnce(
 					"Skipping patch " + patchIndex +
@@ -504,7 +521,7 @@ public sealed class ActorPoser
 				continue;
 			}
 
-			if (!texturesByBankId.TryGetValue(targetBankId, out Texture2D targetTexture))
+			if (targetTexture == null && !texturesByBankId.TryGetValue(targetBankId, out targetTexture))
 			{
 				WarnOnce(
 					"Skipping patch " + patchIndex +
@@ -812,7 +829,8 @@ public sealed class ActorPoser
 					templateIndex,
 					_previewBanksById,
 					_previewTexturesByBankId,
-					surfaces
+					surfaces,
+					entry.TextureBankId
 				);
 			}
 			catch (Exception templateException)

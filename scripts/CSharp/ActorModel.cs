@@ -129,16 +129,25 @@ namespace UbiArtExplorer.Scenes
 				texturesById[entry.Id] = texture;
 
 				uint own = bank.BankId.StringID;
-				if (!banksById.ContainsKey(own)) { banksById[own] = bank; texturesById[own] = texture; }
+				if (!banksById.TryGetValue(own, out AnimPatchBank? known)) { banksById[own] = bank; texturesById[own] = texture; }
+				else if (!ReferenceEquals(known, bank))
+					model.Notes.Add("pbk id 0x" + own.ToString("X8") + " is shared by " + entry.Pbk + " and another pack; patches use the bank the animation names");
 			}
 
 			if (banksById.Count == 0) { model.Error = "no pack / texture could be loaded"; return model; }
 
 			// ---- animation: the template's default one, otherwise the first that loads
+			// The template's default-animation field is often a constant that names none of its animations
+			// (Jacquouille, Luchador...), and the first animation in the file is usually an odd one (sucked,
+			// an attack), so without a match the rest are ranked by how much they look like a rest pose.
 			var candidates = new List<(uint Hash, string Path)>();
 			string? preferred = info.DefaultAnimationPath;
 			if (preferred != null) candidates.Add((info.DefaultAnimation, preferred));
-			candidates.AddRange(info.Animations.Where(a => a.Path != preferred));
+			candidates.AddRange(info.Animations
+				.Where(a => a.Path != preferred)
+				.Select((a, i) => (Anim: a, Index: i, Score: RestPoseScore(a.Path)))
+				.OrderBy(x => x.Score).ThenBy(x => x.Index)
+				.Select(x => x.Anim));
 
 			AnimTrack? track = null;
 
@@ -149,7 +158,7 @@ namespace UbiArtExplorer.Scenes
 
 				model.AnimationName = candidate.Path.Substring(candidate.Path.LastIndexOf('/') + 1);
 				if (preferred == null || candidate.Path != preferred)
-					model.Notes.Add("default animation not found, used " + model.AnimationName);
+					model.Notes.Add("template default animation not in its list, used " + model.AnimationName);
 				break;
 			}
 
@@ -184,6 +193,23 @@ namespace UbiArtExplorer.Scenes
 						 " | banks: " + string.Join(",", info.Banks.Select(b => b.Id.ToString("X8"))));
 			}
 			return model;
+		}
+
+		// Lower = closer to a neutral pose: stand, then *_stand, then anything with stand/idle, then the rest.
+		static int RestPoseScore(string path)
+		{
+			string stem = System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+
+			string[] unwanted = { "uturn", "turn", "to_", "_to", "hit", "appear", "attack", "death", "dead", "die",
+								  "laugh", "stun", "run", "walk", "jump", "fall", "sucked", "dialog", "cine", "torture" };
+			bool bad = unwanted.Any(w => stem.Contains(w));
+
+			if (stem == "stand" || stem == "idle") return 0;
+			if (!bad && (stem.EndsWith("_stand") || stem.EndsWith("_idle"))) return 1;
+			if (!bad && (stem.Contains("stand") || stem.Contains("idle"))) return 2;
+			if (stem.Contains("stand") || stem.Contains("idle")) return 3;
+			if (stem.Contains("loop")) return 4;
+			return 5;
 		}
 
 		AnimSkeleton? LoadSkeleton(string ubiPath)

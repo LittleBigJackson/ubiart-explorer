@@ -92,6 +92,7 @@ public partial class Main : Control
 
 			_legendsMode = true;
 			s_legendsMode = true;
+			s_zalAlphaDivisor = 255.0f; // Legends: ubi-canvas /255
 		}
 
 		return result;
@@ -185,7 +186,27 @@ public partial class Main : Control
 	// has real (non-zero) alpha keys count; an all-zero alpha column is
 	// treated as unused data.
 	private const bool ApplyBoneAlpha = true;
-	private const float HiddenAlphaThreshold = 0.02f;
+
+	// Below this a patch is skipped entirely (nothing visible, saves geometry).
+	// Kept tiny so a fade-out reaches zero smoothly instead of popping off.
+	private const float HiddenAlphaThreshold = 0.003f;
+
+	// ZAL alpha is a DELTA on the bone's bind alpha for every layout (ubi-canvas:
+	// alpha = bindAlpha + zal.alpha / divisor). runspeed.anm (Origins/Jungle Run
+	// layout) only has keys of 0 or less, so the old "absolute value" rule saw
+	// "no alpha track" and never faded anything.
+	private const bool ZalAlphaIsDelta = true;
+
+	// Raw ZAL alpha units per 1.0 of alpha. 255 is the Legends value. runspeed.anm's
+	// raw keys only reach about -49 (log: bone 56, -49..0): at 255 that is a faint
+	// pulse (alpha down to ~0.81); 100 -> 0.51; 64 -> 0.23; 50 -> ~0.02. Adjustable
+	// live from the "Fade scale" box in the animation panel.
+	private const float OriginsZalAlphaDivisor = 49.0f; // unverified: runspeed floor is -49, read as fully transparent
+	private static float s_zalAlphaDivisor = 255.0f;
+
+	// true: a patch's bone alpha fades the sprite smoothly (vertex alpha).
+	// false: the old behaviour, a patch is either fully there or hidden.
+	private const bool FadePatches = true;
 
 	// Human-readable reasons for files that failed to load.
 	private readonly List<string> _loadFailures = new();
@@ -298,6 +319,7 @@ public partial class Main : Control
 		public List<Vector3> Vertices = new();
 		public List<Vector2> UVs = new();
 		public float Z;
+		public float Alpha = 1.0f;   // 0..1 from the ZAL alpha track
 	}
 
 	private sealed class PatchSurfaceData
@@ -765,6 +787,26 @@ public partial class Main : Control
 		playbackRow.AddChild(_pauseToggle);
 		animationLayout.AddChild(playbackRow);
 
+		HBoxContainer fadeRow = new HBoxContainer();
+		fadeRow.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+
+		Label fadeLabel = new Label();
+		fadeLabel.Text = "Fade scale (raw alpha per 100%)";
+		fadeLabel.TooltipText =
+			"ZAL alpha is stored as a small integer delta. Lower = stronger fades. " +
+			"255 is the Legends scale; try 100 / 64 / 50 and compare with the game.";
+
+		SpinBox fadeSpinBox = new SpinBox();
+		fadeSpinBox.MinValue = 1.0;
+		fadeSpinBox.MaxValue = 1000.0;
+		fadeSpinBox.Step = 1.0;
+		fadeSpinBox.Value = s_zalAlphaDivisor;
+		fadeSpinBox.ValueChanged += OnFadeScaleChanged;
+
+		fadeRow.AddChild(fadeLabel);
+		fadeRow.AddChild(fadeSpinBox);
+		animationLayout.AddChild(fadeRow);
+
 		_frameSlider = new HSlider();
 		_frameSlider.MinValue = 0.0;
 		_frameSlider.MaxValue = 1.0;
@@ -987,6 +1029,7 @@ public partial class Main : Control
 
 		_legendsMode = false;
 		s_legendsMode = false;
+		s_zalAlphaDivisor = OriginsZalAlphaDivisor; // Origins/RJR: keys bottom out at -49
 		_selectedPackPath = null;
 		_currentBank = null;
 		_currentSkeleton = null;
@@ -2906,7 +2949,7 @@ public partial class Main : Control
 		// (ubi-canvas: alpha = bindAlpha + zal.alpha / 255). Keys are 0
 		// (visible) or negative (e.g. -255 = hidden), never positive, so the
 		// "all keys zero = unused" rule below would show every alternate part.
-		if (s_legendsMode)
+		if (s_legendsMode || ZalAlphaIsDelta)
 		{
 			float local = 0.0f;
 
@@ -2925,7 +2968,7 @@ public partial class Main : Control
 				}
 
 				AnimTrackBoneZAL a = animation.BoneZAL[start + legendsKey];
-				local = a.Alpha / 255.0f;
+				local = a.Alpha / s_zalAlphaDivisor;
 
 				if (legendsKey < amount - 1)
 				{
@@ -2938,7 +2981,7 @@ public partial class Main : Control
 
 						local = Mathf.Lerp(
 							local,
-							b.Alpha / 255.0f,
+							b.Alpha / s_zalAlphaDivisor,
 							Mathf.Clamp(t, 0.0f, 1.0f));
 					}
 				}
@@ -2999,6 +3042,36 @@ public partial class Main : Control
 		return true;
 	}
 
+	// One log line per bone that actually fades, with its raw ZAL range, so the
+	// divisor can be judged from real data.
+	private void DescribeFade(AnimTrack animation, int trackIndex, float bindAlpha)
+	{
+		if (trackIndex < 0 || trackIndex >= animation.BonesLists.Count)
+			return;
+
+		AnimTrackBonesList list = animation.BonesLists[trackIndex];
+		int amount = Math.Min(list.AmountZAL, animation.BoneZAL.Count - list.StartZAL);
+
+		if (amount <= 0)
+			return;
+
+		int min = int.MaxValue, max = int.MinValue;
+
+		for (int i = 0; i < amount; i++)
+		{
+			int raw = animation.BoneZAL[list.StartZAL + i].Alpha;
+			min = Math.Min(min, raw);
+			max = Math.Max(max, raw);
+		}
+
+		ReportOnce(
+			"[fade] bone " + trackIndex + ": bind alpha " + bindAlpha.ToString("F2") +
+			", raw ZAL alpha " + min + ".." + max + " over " + amount +
+			" keys, divisor " + s_zalAlphaDivisor + " -> alpha range " +
+			Mathf.Clamp(bindAlpha + min / s_zalAlphaDivisor, 0f, 1f).ToString("F2") + ".." +
+			Mathf.Clamp(bindAlpha + max / s_zalAlphaDivisor, 0f, 1f).ToString("F2"));
+	}
+
 	// A patch is visible if ANY of its bones is visible.
 	private float ComputePatchAlpha(
 		AnimPatch patch,
@@ -3041,6 +3114,11 @@ public partial class Main : Control
 						? _currentSkeleton.BonesDyn[skeletonIndex].Alpha
 						: 1.0f;
 
+				// Origins/Jungle Run skeletons may not carry a usable bind alpha (0).
+				// The keys can only lower alpha, so a 0 bind would hide the bone forever.
+				if (!s_legendsMode && bindAlpha <= 0.0001f)
+					bindAlpha = 1.0f;
+
 				if (!TrySampleBoneAlpha(
 					_selectedAnimation,
 					skeletonIndex,
@@ -3049,6 +3127,10 @@ public partial class Main : Control
 					bindAlpha))
 				{
 					alpha = 1.0f;
+				}
+				else if (alpha < 0.999f)
+				{
+					DescribeFade(_selectedAnimation, skeletonIndex, bindAlpha);
 				}
 			}
 
@@ -3158,15 +3240,26 @@ public partial class Main : Control
 				continue;
 			}
 
-			// Hidden by the animation's alpha track (alternate faces etc.).
-			if (ComputePatchAlpha(
-				patch, ownerTemplate, boneLookup, pointByKey) <
-				HiddenAlphaThreshold)
-			{
+			// Fully hidden by the animation's alpha track (alternate faces etc.).
+			// Anything in between is a fade and is drawn with that alpha.
+			float patchAlpha = ComputePatchAlpha(
+				patch, ownerTemplate, boneLookup, pointByKey);
+
+			if (patchAlpha < HiddenAlphaThreshold)
 				continue;
+
+			if (patchAlpha < 0.999f)
+			{
+				ReportOnce(
+					"[fade] template " + ownerTemplateIndex + " patch " +
+					patchIndex + " has a fading alpha track.");
 			}
 
-			PatchDraw draw = new PatchDraw { Texture = targetTexture };
+			PatchDraw draw = new PatchDraw
+			{
+				Texture = targetTexture,
+				Alpha = FadePatches ? patchAlpha : 1.0f
+			};
 
 			bool generated = AppendTemplatePatchGeometry(
 				patch,
@@ -3449,6 +3542,7 @@ public partial class Main : Control
 			material.ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded;
 			material.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
 			material.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+			material.VertexColorUseAsAlbedo = true;   // per-patch fade comes in as vertex alpha
 			material.RenderPriority = Mathf.Clamp(surfaceCount - 128, -128, 127);
 
 			surface.SetMaterial(material);
@@ -3458,8 +3552,11 @@ public partial class Main : Control
 			{
 				PatchDraw draw = ordered[index];
 
+				Color tint = new Color(1f, 1f, 1f, draw.Alpha);
+
 				for (int i = 0; i < draw.Vertices.Count; i++)
 				{
+					surface.SetColor(tint);
 					surface.SetUV(draw.UVs[i]);
 					surface.AddVertex((draw.Vertices[i] - center) * fitScale);
 				}
@@ -5614,6 +5711,15 @@ public partial class Main : Control
 		_frameSlider?.SetValueNoSignal(_animationPlaybackFrame);
 
 		BuildSelectedTemplatePreview(_selectedTemplateIndex);
+	}
+
+	private void OnFadeScaleChanged(double value)
+	{
+		s_zalAlphaDivisor = Mathf.Max(1.0f, (float)value);
+
+		// Playing: the next frame picks it up. Paused: redraw the current frame now.
+		if (_playbackPaused && _selectedAnimation != null)
+			BuildSelectedTemplatePreview(_selectedTemplateIndex);
 	}
 
 	private void OnFpsChanged(double value)
