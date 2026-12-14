@@ -26,7 +26,9 @@ public partial class SceneExplorer : Control
 		string[] marks =
 		{
 			"sound/", "/trigger", "cameramodifier", "lightresolver", "afxpostprocess", "prefetch",
-			"/waypoint/", "checkpoint", "musictree", "/music_", "screendarker", "brickpoint"
+			"/waypoint/", "checkpoint", "musictree", "/music_", "screendarker", "brickpoint",
+			// Origins / Jungle Run level-design actors
+			"leveldesignelements/", "/p_cam", "p_trigger", "p_invisible"
 		};
 		foreach (var m in marks) if (t.Contains(m)) return true;
 		return false;
@@ -44,12 +46,19 @@ public partial class SceneExplorer : Control
 	static FriezeClass ClassifyFrieze(string config)
 	{
 		string t = config.Replace('\\', '/').ToLowerInvariant();
+		string file = t.Substring(t.LastIndexOf('/') + 1);
 
-		if (t.Contains("/ldfrieze/") || t.Contains("invisible") || t.Contains("/collision"))
+		// Level-design friezes only carry collision. Origins / Jungle Run name them "ld_*.fcg"
+		// (ld_ground_1m_col_00m50, ld_treeplatform_*), Legends keeps them in leveldesignelements.
+		if (t.Contains("leveldesignelements") || t.Contains("/ldfrieze/") || t.Contains("invisible") || t.Contains("/collision") ||
+			file.StartsWith("ld_"))
 			return FriezeClass.LevelDesign;
 
-		if (t.Contains("/atmosphericeffect/") || t.Contains("simplecolor_fill") || t.Contains("haloscrollfill") ||
-			t.Contains("firescrollfill") || t.Contains("particlesuspension"))
+		// "atmosphericeffect" (no trailing slash): Jungle Run's folder is "atmosphericeffects".
+		// Front / back light friezes only feed the light buffers in the game.
+		if (t.Contains("atmosphericeffect") || t.Contains("simplecolor_fill") || t.Contains("haloscrollfill") ||
+			t.Contains("firescrollfill") || t.Contains("particlesuspension") || t.Contains("godray") ||
+			t.Contains("frontlight") || t.Contains("backlight") || t.Contains("lightfill"))
 			return FriezeClass.Atmosphere;
 
 		return FriezeClass.Normal;
@@ -92,6 +101,7 @@ public partial class SceneExplorer : Control
 	}
 
 	SceneData? _scene;
+	bool _originsScene;   // Origins / Jungle Run: actors are placeholder boxes, friezes are outline ribbons
 	string _path = "";
 	int _sceneVersion;
 	readonly List<Item> _all = new();
@@ -662,6 +672,18 @@ public partial class SceneExplorer : Control
 		// Friezes with a baked mesh keep their mesh; only the texture changes.
 		if (item.Frieze != null && item.Frieze.HasMesh)
 		{
+			// Origins / Jungle Run friezes have a generated mesh sized from the texture, so rebuild it now the size is known.
+			if (item.Frieze.Synthetic && texture != null)
+			{
+				UbiArtExplorer.Scenes.RoIscReader.RebuildMesh(item.Frieze, texture.GetWidth(), texture.GetHeight());
+				if (item.Frieze.HasMesh)
+				{
+					item.Body.Mesh = BuildFriezeMesh(item.Frieze, out Vector3 half, out Vector3 center);
+					item.Half = half;
+					item.Center = center;
+				}
+			}
+
 			UpdateItemLook(item);
 			return;
 		}
@@ -929,7 +951,10 @@ public partial class SceneExplorer : Control
 	{
 		try
 		{
-			SceneData scene = ISCReader.Read(File.ReadAllBytes(path));
+			byte[] bytes = File.ReadAllBytes(path);
+			bool origins = RoIscReader.LooksLikeOrigins(bytes);   // Rayman Origins / Jungle Run (.act templates)
+			SceneData scene = origins ? RoIscReader.ReadScene(bytes) : ISCReader.Read(bytes);
+			_originsScene = origins;
 
 			_sceneVersion++;
 			_scene = scene;
@@ -984,14 +1009,17 @@ public partial class SceneExplorer : Control
 
 			_info.Text = $"{Path.GetFileName(path)}: {_scene.Actors.Count} actors " +
 						 $"({_scene.Actors.Count(a => a.IsSubScene)} sub-scenes), {_scene.Friezes.Count} friezes. " +
-						 "Sub-scene children are listed flat; their positions are relative to the parent, so they " +
-						 "cluster near the origin. Pick an entry to see its files, or press \"Load textures\".";
+						 (_originsScene
+							 ? $"Origins / Jungle Run scene (hierarchy {(_scene.HierarchyOk ? "rebuilt" : "NOT rebuilt, positions are local")}). " +
+							   "Actors are placeholder boxes; friezes are outline ribbons (not the final mesh). "
+							 : "Sub-scene children are listed flat; their positions are relative to the parent, so they cluster near the origin. ") +
+						 "Pick an entry to see its files, or press \"Load textures\".";
 
 			// Textures load automatically once the asset folder is known.
 			if (EnsureIndex())
 			{
 				LoadAllTextures(true);
-				LoadActors(false);
+				if (!_originsScene) LoadActors(false);   // the actor loader reads Legends .tpl templates only
 			}
 		}
 		catch (Exception e) { _info.Text = "Failed to read scene: " + e.Message; GD.PushWarning(e.ToString()); }
@@ -1264,6 +1292,18 @@ public partial class SceneExplorer : Control
 					if (firstError.Length == 0) firstError = dep.UbiPath + ": " + SceneTextureLoader.LastError;
 				}
 
+				// Origins sky friezes: strip size comes from the config, not from the texture
+				if (first.IsFrieze && first.Frieze != null && first.Frieze.Synthetic && assets.Source.FilePath != null)
+				{
+					try
+					{
+						if (RoIscReader.TryReadConfigSize(File.ReadAllBytes(assets.Source.FilePath), out float ch, out float cl))
+							foreach (Item it in group)
+								if (it.Frieze != null) { it.Frieze.CfgHeight = ch; it.Frieze.CfgLength = cl; }
+					}
+					catch (Exception) { }
+				}
+
 				if (texture != null)
 				{
 					templatesWithTexture++;
@@ -1310,6 +1350,7 @@ public partial class SceneExplorer : Control
 	// Poses every drawable actor at frame 0 of its default animation and replaces its placeholder box.
 	async void LoadActors(bool manual)
 	{
+		if (_originsScene) { if (manual) _info.Text = "Origins / Jungle Run actors (.act) are not supported yet: they stay placeholder boxes."; return; }
 		if (_scene == null) { if (manual) _info.Text = "Open a scene first."; return; }
 		if (!EnsureIndex()) { if (manual) _info.Text = "Set the asset folder first (\"Asset folder...\")."; return; }
 		if (_loadingActors) return;

@@ -37,6 +37,12 @@ namespace UbiArtExplorer.Scenes
 		public List<FriezeVertex> Vertices = new();   // baked mesh, local space (apply X/Y/Z, scale, angle on top)
 		public List<int> Indices = new();             // triangle list into Vertices
 		public bool HasMesh => Indices.Count >= 3;
+		// Origins / Jungle Run: the scene stores only the outline, so the mesh is generated (RoIscReader.RebuildMesh)
+		// and is rebuilt once the texture size is known.
+		public bool Synthetic;
+		public float CfgHeight, CfgLength;   // strip size read from the .fcg (0 = unknown)
+		public bool Loop;                                          // closed outline: filled polygon instead of a strip
+		public List<(float X, float Y, float Scale)> Outline = new();
 		public string Name = "";
 		public string ConfigPath = "";     // e.g. "world/home/levelart/frieze/groundwood.fcg"
 		public bool HasHeader;             // false when the name/position could not be found

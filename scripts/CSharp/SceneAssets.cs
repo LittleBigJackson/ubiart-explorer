@@ -207,7 +207,19 @@ namespace UbiArtExplorer.Scenes
 			try
 			{
 				// Templates and frieze configs store paths the same way.
-				assets = TPLReader.Read(File.ReadAllBytes(result.Source.FilePath));
+				byte[] bytes = File.ReadAllBytes(result.Source.FilePath);
+				assets = TPLReader.Read(bytes);
+
+				// Origins / Jungle Run frieze configs store texture names as UTF-16 big-endian strings
+				// (u32 character count, then 2 bytes per character), not as Path structures, so TPLReader misses them.
+				if (sourceKind == AssetKind.FriezeConfig)
+				{
+					foreach (string wide in WideStrings(bytes))
+					{
+						bool tex = wide.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || wide.EndsWith(".tga", StringComparison.OrdinalIgnoreCase);
+						if (tex && !assets.Textures.Contains(wide, StringComparer.OrdinalIgnoreCase)) assets.Textures.Add(wide);
+					}
+				}
 			}
 			catch (Exception exception)
 			{
@@ -290,6 +302,30 @@ namespace UbiArtExplorer.Scenes
 			}
 
 			return result;
+		}
+
+		// Length-prefixed UTF-16BE ASCII strings (path-like only: contains '/' and a dot).
+		static IEnumerable<string> WideStrings(byte[] d)
+		{
+			var found = new List<string>();
+			for (int i = 0; i + 8 <= d.Length; i++)
+			{
+				uint n = (uint)((d[i] << 24) | (d[i + 1] << 16) | (d[i + 2] << 8) | d[i + 3]);
+				if (n < 5 || n > 200 || i + 4 + 2 * n > d.Length) continue;
+
+				var sb = new StringBuilder();
+				bool ok = true;
+				for (int k = 0; k < n && ok; k++)
+				{
+					byte hi = d[i + 4 + 2 * k], lo = d[i + 5 + 2 * k];
+					if (hi != 0 || lo < 32 || lo > 126) ok = false; else sb.Append((char)lo);
+				}
+
+				if (!ok) continue;
+				string text = sb.ToString();
+				if (text.Contains('/') && text.Contains('.')) { found.Add(text); i += 3 + 2 * (int)n; }
+			}
+			return found;
 		}
 
 		/// <summary>Everything a scene needs: its templates and its frieze configs.</summary>
