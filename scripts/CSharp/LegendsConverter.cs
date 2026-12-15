@@ -137,16 +137,24 @@ namespace UbiArtExplorer.Formats
 			{
 				byte[] data = File.ReadAllBytes(path);
 
-				if (data.Length < 16 || data[4] != 'T' || data[5] != 'E' || data[6] != 'X')
+				if (data.Length < 16)
 					return path;
 
-				uint start = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(8, 4));
+				// Legends: u32 version, "TEX\0", u32 payload offset. Rayman Origins / Jungle Run: the .ckd is
+				// the bare DDS (or PNG) file with no header at all, so the payload starts at 0.
+				bool hasTexHeader = data[4] == 'T' && data[5] == 'E' && data[6] == 'X';
+				uint start = hasTexHeader ? BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(8, 4)) : 0;
 
-				if (start + 4 > data.Length ||
-					data[start] != 'D' || data[start + 1] != 'D' ||
-					data[start + 2] != 'S' || data[start + 3] != ' ')
+				if (start + 4 > data.Length)
+					return path;
+
+				bool isDds = data[start] == 'D' && data[start + 1] == 'D' && data[start + 2] == 'S' && data[start + 3] == ' ';
+				bool isPng = data[start] == 0x89 && data[start + 1] == 'P' && data[start + 2] == 'N' && data[start + 3] == 'G';
+
+				if (!isDds && !isPng)
 				{
-					GD.PushWarning("Cooked texture payload is not a DDS: " + path);
+					if (hasTexHeader)
+						GD.PushWarning("Cooked texture payload is neither DDS nor PNG: " + path);
 					return path;
 				}
 
@@ -163,7 +171,7 @@ namespace UbiArtExplorer.Formats
 
 				Directory.CreateDirectory(directory);
 
-				string output = Path.Combine(directory, name + ".dds");
+				string output = Path.Combine(directory, name + (isDds ? ".dds" : ".png"));
 
 				if (!File.Exists(output))
 				{

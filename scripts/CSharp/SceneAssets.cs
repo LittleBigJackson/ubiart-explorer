@@ -465,19 +465,22 @@ namespace UbiArtExplorer.Scenes
 				if (filePath.EndsWith(".ckd", StringComparison.OrdinalIgnoreCase))
 				{
 					// Header: u32 version, "TEX\0", u32 offset of the payload (big-endian).
-					if (data.Length < 16 || data[4] != 'T' || data[5] != 'E' || data[6] != 'X')
+					if (data.Length >= 16 && data[4] == 'T' && data[5] == 'E' && data[6] == 'X')
 					{
-						LastError = "no TEX header";
+						start = (data[8] << 24) | (data[9] << 16) | (data[10] << 8) | data[11];
+
+						if (start < 12 || start + 4 > data.Length)
+						{
+							LastError = "bad payload offset " + start;
+							return null;
+						}
+					}
+					else if (data.Length < 4)
+					{
+						LastError = "file too short";
 						return null;
 					}
-
-					start = (data[8] << 24) | (data[9] << 16) | (data[10] << 8) | data[11];
-
-					if (start < 12 || start + 4 > data.Length)
-					{
-						LastError = "bad payload offset " + start;
-						return null;
-					}
+					// else: Origins / Jungle Run, the .ckd is the bare DDS / PNG (start stays 0)
 				}
 
 				if (data.Length >= start + 4 && data[start] == 'D' && data[start + 1] == 'D' &&

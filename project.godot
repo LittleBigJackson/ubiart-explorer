@@ -13,7 +13,7 @@ config_version=5
 config/name="UbiArt Explorer"
 run/main_scene="uid://cxgktmmfku471"
 config/features=PackedStringArray("4.8", "C#", "GL Compatibility")
-config/icon="uid://sywau8oql45"
+config/icon="uid://1v5ries8af14"
 
 [display]
 

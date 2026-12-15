@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Godot;
 using UbiArtExplorer.Formats;
 
@@ -15,6 +16,18 @@ public sealed class ActorPoser
 {
 	static bool s_legendsMode = true;
 
+	/// <summary>Rayman Legends bone rules (no bone length, ZAL alpha / 255). Off for Origins / Jungle Run data.
+	/// Static, so set it before posing an actor of the other game.</summary>
+	public static bool LegendsMode { get => s_legendsMode; set => s_legendsMode = value; }
+
+	/// <summary>ZAL alpha divisor: 255 for Legends, 49 for Origins / Jungle Run (keys bottom out at -49). Same as Main's s_zalAlphaDivisor.</summary>
+	public static float ZalAlphaDivisor = 255.0f;
+
+	/// <summary>Origins only. false (default) = bone positions use the skeleton's own bone lengths, as Main does.
+	/// true = lengths of the first active template that has the bone (ubi-canvas UpdateBoneLength). Pieces whose pack
+	/// has other lengths than the skeleton (chrono: ~2.15x) fly apart when this is on.</summary>
+	public static bool UseActiveBoneLengths = false;
+
 	const bool ZalIsDelta = true;
 	const bool UseCurvedUvs = true;
 	const bool UseSkeletonPoseDirectly = true;
@@ -22,7 +35,7 @@ public sealed class ActorPoser
 	const bool PasIsDelta = true;
 	const bool ShortestArcRotation = false;
 	const bool ApplyBoneAlpha = true;
-	const float HiddenAlphaThreshold = 0.02f;
+	const float HiddenAlphaThreshold = 0.003f;   // same as Main
 
 	AnimSkeleton? _currentSkeleton;
 	Dictionary<uint, int>? _skeletonBoneLookup;
@@ -31,6 +44,12 @@ public sealed class ActorPoser
 	BoneTransform[]? _skeletonTransforms;
 	AnimTrack? _selectedAnimation;
 	float _animationPlaybackFrame;
+
+	// Origins / Jungle Run: one bone length per skeleton bone, taken from the templates active in the current
+	// BML entry (bone length * template SizeMultiplier), as ubi-canvas' UpdateBoneLength does. Without it the
+	// joints are placed with the skeleton's rest lengths while the patches are scaled with the template's, so
+	// parts whose pack has other bone lengths (death sets...) come out stretched.
+	Dictionary<int, float>? _boneLengthOverride;
 
 	readonly Dictionary<AnimTemplate, (Dictionary<uint, int> Lookup, BoneTransform[] Transforms)> _transformCache = new();
 	readonly HashSet<string> _warnedOnce = new();
@@ -44,7 +63,48 @@ public sealed class ActorPoser
 	void Log(params object[] what) { }
 	void WarnOnce(string message) { if (_warnedOnce.Add(message) && Warnings.Count < 40) Warnings.Add(message); }
 	void ReportOnce(string message) { if (_warnedOnce.Add("info:" + message) && Warnings.Count < 40) Warnings.Add(message); }
-	AnimPatchBank? FindBankForTextureName(string textureBaseName) => null;
+	/// <summary>Each loaded bank's own texture. Several PBKs can share one header id, so a patch whose target id
+	/// equals its owner's id must use the owner bank and texture, not whichever bank registered the id first.</summary>
+	public Dictionary<AnimPatchBank, Texture2D> TexturesByBank { get; set; } = new();
+	/// <summary>PBK file stem ("rayman_a1") -> bank. Set by the baker before posing.</summary>
+	public Dictionary<string, AnimPatchBank> BanksByName { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+	static readonly Regex SkinNameRegex = new(@"^(?<group>.+?_[a-z])(?<variant>\d+)$",
+		RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+	static readonly Regex TexturePageRegex = new(@"^(?<name>.+)_(?<page>\d+)$", RegexOptions.CultureInvariant);
+
+	AnimPatchBank? FindBankForTextureName(string textureBaseName)
+	{
+		if (BanksByName.TryGetValue(textureBaseName, out AnimPatchBank? exact)) return exact;
+
+		// Legends texture page: <bank>_<page> -> <bank>.pbk
+		Match page = TexturePageRegex.Match(textureBaseName);
+		if (page.Success && BanksByName.TryGetValue(page.Groups["name"].Value, out AnimPatchBank? byPage)) return byPage;
+
+		// another skin of the same atlas group (rayman_a2 -> rayman_a1)
+		Match skin = SkinNameRegex.Match(textureBaseName);
+		if (!skin.Success) return null;
+
+		string group = skin.Groups["group"].Value;
+		AnimPatchBank? best = null;
+		int bestVariant = int.MaxValue;
+
+		foreach (var (name, bank) in BanksByName)
+		{
+			Match m = SkinNameRegex.Match(name);
+			if (m.Success && string.Equals(m.Groups["group"].Value, group, StringComparison.OrdinalIgnoreCase) &&
+				int.TryParse(m.Groups["variant"].Value, out int variant) && variant < bestVariant)
+			{
+				best = bank;
+				bestVariant = variant;
+			}
+		}
+
+		if (best != null)
+			ReportOnce("[skins] '" + textureBaseName + "' has no PBK of its own; using the layout of its atlas group.");
+
+		return best;
+	}
 
 	public sealed class PatchDraw
 	{
@@ -52,6 +112,13 @@ public sealed class ActorPoser
 		public List<Vector3> Vertices = new();
 		public List<Vector2> UVs = new();
 		public float Z;
+
+		// Added for UbiArt2Godot: a patch keeps the same identity on every frame, and its bone alpha
+		// (0..1) is kept instead of only being used as a hide threshold.
+		public float Alpha = 1.0f;
+		public AnimPatchBank? OwnerBank;
+		public int OwnerTemplate;
+		public int PatchIndex;
 	}
 
 	private struct BoneTransform
@@ -95,8 +162,53 @@ public sealed class ActorPoser
 		_animationPlaybackFrame = frame;
 		_transformCache.Clear();
 		_skeletonTransforms = null;
+		_boneLengthOverride = null;
 
 		return CollectCharacterDraws(_selectedAnimation, frame, out _);
+	}
+
+	/// <summary>One skeleton bone at one frame, in the same space as <see cref="PatchDraw.Vertices"/>
+	/// (the baker flips y the same way for bones and vertices). Used to export the skeleton as Skeleton2D.</summary>
+	public sealed class SkeletonBonePose
+	{
+		public string Name = "";
+		public int Parent = -1;          // index into the same array, -1 = root
+		public Vector2 Position;         // world position of the bone start
+		public float Angle;              // world angle (UbiArt convention)
+		public Vector2 Scale;            // scale without the bone length
+		public float BoneLength;         // distance along the bone's x axis to where its children start
+	}
+
+	/// <summary>The whole skeleton at one frame of the selected animation (rest pose when the poser has none).
+	/// Bone lengths are the skeleton's own; the per-template Origins override only applies while posing patches.</summary>
+	public SkeletonBonePose[] PoseSkeleton(float frame)
+	{
+		if (_currentSkeleton == null) return Array.Empty<SkeletonBonePose>();
+
+		_animationPlaybackFrame = frame;
+		_transformCache.Clear();
+		_skeletonTransforms = null;
+		_boneLengthOverride = null;
+
+		BoneTransform[] transforms = GetSkeletonTransforms();
+		var result = new SkeletonBonePose[transforms.Length];
+
+		for (int i = 0; i < transforms.Length; i++)
+		{
+			result[i] = new SkeletonBonePose
+			{
+				Name = _currentSkeleton.Bones[i].Tag.ToString() ?? "",
+				Parent = _skeletonParents![i],
+				Position = transforms[i].Position,
+				Angle = transforms[i].Angle,
+				Scale = transforms[i].ScalePreLength,
+				BoneLength = transforms[i].BoneLength
+			};
+		}
+
+		_skeletonTransforms = null;   // do not leak this pose into the next Pose()
+		_transformCache.Clear();
+		return result;
 	}
 
 	void ActivateSkeleton(AnimSkeleton skeleton)
@@ -275,7 +387,9 @@ public sealed class ActorPoser
 		// (ubi-canvas: alpha = bindAlpha + zal.alpha / 255). Keys are 0
 		// (visible) or negative (e.g. -255 = hidden), never positive, so the
 		// "all keys zero = unused" rule below would show every alternate part.
-		if (s_legendsMode)
+		// Origins / Jungle Run ZAL alpha uses the same encoding (verified on the logo actor: keys 0 / -136 / -255 on a
+		// bind alpha of 1.0 hide and flash the swoosh lines), so the delta model applies to both games.
+		if (true)
 		{
 			float local = 0.0f;
 
@@ -294,7 +408,7 @@ public sealed class ActorPoser
 				}
 
 				AnimTrackBoneZAL a = animation.BoneZAL[start + legendsKey];
-				local = a.Alpha / 255.0f;
+				local = a.Alpha / ZalAlphaDivisor;
 
 				if (legendsKey < amount - 1)
 				{
@@ -307,7 +421,7 @@ public sealed class ActorPoser
 
 						local = Mathf.Lerp(
 							local,
-							b.Alpha / 255.0f,
+							b.Alpha / ZalAlphaDivisor,
 							Mathf.Clamp(t, 0.0f, 1.0f));
 					}
 				}
@@ -368,6 +482,33 @@ public sealed class ActorPoser
 		return true;
 	}
 
+	// Origins: gives every skeleton bone the length of the first active template that has it (ubi-canvas
+	// UnityAnimation.UpdateBoneLength). Must run after the BML entry is resolved and before any bone is posed.
+	void ApplyActiveBoneLengths(List<(AnimPatchBank Bank, int Index, uint BankId, uint TemplateId)> active)
+	{
+		_boneLengthOverride = null;
+		_skeletonTransforms = null;
+		_transformCache.Clear();
+
+		if (s_legendsMode || !UseActiveBoneLengths || _currentSkeleton == null) return;
+
+		var lengths = new Dictionary<int, float>();
+
+		foreach (var item in active)
+		{
+			AnimTemplate template = item.Bank.Templates[item.Index];
+			int count = Math.Min(template.Bones.Length, template.BonesDyn.Length);
+
+			for (int j = 0; j < count; j++)
+			{
+				if (TryFindSkeletonIndex(template.Bones[j], out int skeletonIndex, out _) && !lengths.ContainsKey(skeletonIndex))
+					lengths[skeletonIndex] = template.BonesDyn[j].BoneLength * template.SizeMultiplier;
+			}
+		}
+
+		_boneLengthOverride = lengths;
+	}
+
 	// A patch is visible if ANY of its bones is visible.
 	private float ComputePatchAlpha(
 		AnimPatch patch,
@@ -409,6 +550,10 @@ public sealed class ActorPoser
 					skeletonIndex < _currentSkeleton.BonesDyn.Length
 						? _currentSkeleton.BonesDyn[skeletonIndex].Alpha
 						: 1.0f;
+
+				// Origins / Jungle Run skeletons may not carry a usable bind alpha (0); keys can only lower it.
+				if (!s_legendsMode && bindAlpha <= 0.0001f)
+					bindAlpha = 1.0f;
 
 				if (!TrySampleBoneAlpha(
 					_selectedAnimation,
@@ -501,7 +646,14 @@ public sealed class ActorPoser
 			AnimPatchBank? targetBank = null;
 			Texture2D? targetTexture = null;
 
-			if (entryBankId != 0 &&
+			if (ownerBank.BankId.StringID == targetBankId &&
+				TexturesByBank.TryGetValue(ownerBank, out Texture2D? ownerTexture))
+			{
+				targetBank = ownerBank;
+				targetTexture = ownerTexture;
+			}
+
+			if (targetBank == null && entryBankId != 0 &&
 				banksById.TryGetValue(entryBankId, out AnimPatchBank? entryBank) &&
 				texturesByBankId.TryGetValue(entryBankId, out Texture2D? entryTexture) &&
 				entryBank.BankId.StringID == targetBankId)
@@ -545,14 +697,20 @@ public sealed class ActorPoser
 			}
 
 			// Hidden by the animation's alpha track (alternate faces etc.).
-			if (ComputePatchAlpha(
-				patch, ownerTemplate, boneLookup, pointByKey) <
-				HiddenAlphaThreshold)
-			{
-				continue;
-			}
+			float patchAlpha = ComputePatchAlpha(
+				patch, ownerTemplate, boneLookup, pointByKey);
 
-			PatchDraw draw = new PatchDraw { Texture = targetTexture };
+			if (patchAlpha < HiddenAlphaThreshold)
+				continue;
+
+			PatchDraw draw = new PatchDraw
+			{
+				Texture = targetTexture,
+				Alpha = patchAlpha,
+				OwnerBank = ownerBank,
+				OwnerTemplate = ownerTemplateIndex,
+				PatchIndex = patchIndex
+			};
 
 			bool generated = AppendTemplatePatchGeometry(
 				patch,
@@ -621,6 +779,12 @@ public sealed class ActorPoser
 	// Union of the character's bounds over the whole animation, so the fit
 	private AnimPatchBank? FindBankByTemplateKey(uint templateKey)
 	{
+		foreach (AnimPatchBank candidate in BanksByName.Values)
+		{
+			if (Array.IndexOf(candidate.TemplateKeys.Keys, templateKey) >= 0)
+				return candidate;
+		}
+
 		foreach (AnimPatchBank candidate in _previewBanksById.Values)
 		{
 			if (Array.IndexOf(candidate.TemplateKeys.Keys, templateKey) >= 0)
@@ -658,6 +822,7 @@ public sealed class ActorPoser
 			throw new Exception("The animation has no BML entries.");
 
 		List<PatchDraw> surfaces = new();
+		var resolved = new List<(AnimPatchBank Bank, int Index, uint BankId, uint TemplateId)>();
 		HashSet<(AnimPatchBank Bank, int Template)> drawnTemplates = new();
 		int builtParts = 0;
 
@@ -700,9 +865,11 @@ public sealed class ActorPoser
 				if (mappingMissing)
 				{
 					// Only one PBK loaded: it can only be that one.
-					if (_loadedBanks.Count == 1)
+					List<AnimPatchBank> distinctBanks = (BanksByName.Count > 0 ? BanksByName.Values : _loadedBanks.Values).Distinct().ToList();
+
+					if (distinctBanks.Count == 1)
 					{
-						bank = _loadedBanks.Values.First();
+						bank = distinctBanks[0];
 
 						ReportOnce(
 							"[banks] texture key 0x" +
@@ -813,6 +980,17 @@ public sealed class ActorPoser
 			if (!drawnTemplates.Add((bank, templateIndex)))
 				continue;
 
+			resolved.Add((bank, templateIndex, entry.TextureBankId, entry.TemplateId));
+		}
+
+		// bone lengths depend on which templates are active, so they are settled before anything is posed
+		ApplyActiveBoneLengths(resolved);
+
+		foreach (var item in resolved)
+		{
+			AnimPatchBank bank = item.Bank;
+			int templateIndex = item.Index;
+
 			Log(
 				"Resolved template index: ", templateIndex,
 				" | PBK bank: 0x",
@@ -830,7 +1008,7 @@ public sealed class ActorPoser
 					_previewBanksById,
 					_previewTexturesByBankId,
 					surfaces,
-					entry.TextureBankId
+					item.BankId
 				);
 			}
 			catch (Exception templateException)
@@ -838,7 +1016,7 @@ public sealed class ActorPoser
 				// Drop only this part; keep building the rest.
 				WarnOnce(
 					"Skipped template " + templateIndex + " (0x" +
-					entry.TemplateId.ToString("X8") + "): " +
+					item.TemplateId.ToString("X8") + "): " +
 					templateException.Message);
 			}
 
@@ -1736,7 +1914,9 @@ public sealed class ActorPoser
 				pos,
 				angle,
 				scale,
-				dyn.BoneLength
+				_boneLengthOverride != null && _boneLengthOverride.TryGetValue(i, out float activeLength)
+					? activeLength
+					: dyn.BoneLength
 			);
 
 			visiting[i] = false;
@@ -1932,7 +2112,7 @@ public sealed class ActorPoser
 		{
 			results[index] = BuildBoneTransformFromSkeleton(
 				skeletonBone,
-				boneLength
+				s_legendsMode || !UseActiveBoneLengths ? boneLength : skeletonBone.BoneLength   // default: the template's own length, as Main
 			);
 
 			calculating[index] = false;
@@ -2204,9 +2384,15 @@ public sealed class ActorPoser
 
 	private static Vector2 GetLegendsUvScale(int width, int height)
 	{
-		if (!s_legendsMode || width <= 0 || height <= 0)
+		if (width <= 0 || height <= 0)
 			return Vector2.One;
 
+		// Origins / Jungle Run: both axes are normalized by the texture WIDTH (256x512 atlases have v up to 2.0,
+		// 512x256 logo_demo has v up to 0.5), so only v is scaled, by width / height.
+		if (!s_legendsMode)
+			return new Vector2(1.0f, (float)width / height);
+
+		// Legends: normalized to the LONGEST side.
 		float longest = Mathf.Max(width, height);
 
 		return new Vector2(longest / width, longest / height);

@@ -2418,11 +2418,16 @@ public partial class Main : Control
 	// Legends PBK UVs are normalized to a SQUARE of the texture's longest
 	// side, not to its own width and height. A 512x256 costume page stores
 	// v in 0..0.5, so v must be multiplied by 2 (u by 1). Square pages
-	// (2048x2048) are unaffected. Origins / Jungle Run are left untouched.
+	// (2048x2048) are unaffected.
+	// Origins / Jungle Run normalize both axes by the texture WIDTH (verified on 256x512 atlases: v runs to 2.0
+	// while u stops at 1.0), so only v is scaled, by width / height.
 	private static Vector2 GetLegendsUvScale(int width, int height)
 	{
-		if (!s_legendsMode || width <= 0 || height <= 0)
+		if (width <= 0 || height <= 0)
 			return Vector2.One;
+
+		if (!s_legendsMode)
+			return new Vector2(1.0f, (float)width / height);
 
 		float longest = Mathf.Max(width, height);
 
