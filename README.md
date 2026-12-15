@@ -3,5 +3,7 @@ UbiArt Explorer is literally just a test to see if Godot can read UbiArt files. 
 
 This was made using [BinarySerializer](https://github.com/BinarySerializer/BinarySerializer) and [BinarySerializer.UbiArt](https://github.com/BinarySerializer/BinarySerializer.UbiArt)
 
+Icon by Wysterz
+
 # AI USAGE DISCLAIMER
 Sadly, Claude AI did most of the work so... yeah-
