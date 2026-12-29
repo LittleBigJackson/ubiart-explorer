@@ -116,10 +116,12 @@ namespace UbiArtExplorer.Scenes
 			p += 16;                                     // needPack, packed, fromHD, ignoreTexturesLoading
 			info.DefaultAnimation = U(d, p);
 			info.SubSkeleton = U(d, p + 4);
-			info.Flip = U(d, p + 24) != 0;
+			info.Flip = U(d, p + 24) == 1;                // anything but 0 / 1 means the layout did not match
 			float sx = F(d, p + 60), sy = F(d, p + 64);
 
-			if (float.IsFinite(sx) && float.IsFinite(sy) && Math.Abs(sx) < 100 && Math.Abs(sy) < 100 && sx != 0 && sy != 0)
+			// A real template scale is a small positive number; flips are a separate field. Anything else (negative,
+			// near zero, huge) means this template's layout differs, and would flip or squash the actor.
+			if (float.IsFinite(sx) && float.IsFinite(sy) && sx >= 0.05f && sy >= 0.05f && sx <= 50f && sy <= 50f)
 			{
 				info.ScaleX = sx;
 				info.ScaleY = sy;

@@ -18,6 +18,12 @@ namespace UbiArtExplorer.Scenes
 		public List<string> Notes = new();
 		public bool Ok => Error.Length == 0 && Draws.Count > 0;
 
+		// ---- which animation the draws were posed with
+		public string AnimationPath = "";                      // ubi path of that animation
+		public bool AnimationIsDefault;                        // true = the template's own default animation, false = guessed or chosen
+		public List<string> AnimationChoices = new();          // every animation of the template: default first, then best rest pose first
+		public HashSet<Texture2D> AdditiveTextures = new();    // textures of banks whose shader looks additive (glows, fx)
+
 		// ---- animation: everything needed to pose the actor again at another frame
 		public float Length;                       // animation length in frames (0 = not animatable)
 		internal ActorPoser? Poser;
@@ -64,6 +70,7 @@ namespace UbiArtExplorer.Scenes
 		readonly Dictionary<string, AnimPatchBank?> _banks = new(StringComparer.OrdinalIgnoreCase);
 		readonly Dictionary<string, AnimSkeleton?> _skeletons = new(StringComparer.OrdinalIgnoreCase);
 		readonly Dictionary<string, AnimTrack?> _tracks = new(StringComparer.OrdinalIgnoreCase);
+		readonly Dictionary<string, string> _animOverrides = new(StringComparer.OrdinalIgnoreCase);   // template -> animation picked by the user
 
 		public ActorLoader(AssetIndex index, Func<string, Texture2D?> loadTexture)
 		{
@@ -87,6 +94,38 @@ namespace UbiArtExplorer.Scenes
 
 			_models[templatePath] = model;
 			return model;
+		}
+
+		/// <summary>Poses a template with another of its animations. Returns the new model (already cached for
+		/// every later Get), or null when that animation cannot be loaded; the old model stays in place then.</summary>
+		public ActorModel? Reanimate(string templatePath, string animationPath)
+		{
+			_animOverrides.TryGetValue(templatePath, out string? previous);
+			_animOverrides[templatePath] = animationPath;
+
+			ActorModel? model = null;
+
+			try { model = Build(templatePath); }
+			catch (Exception e) { GD.PushWarning("Reanimate " + templatePath + ": " + e.Message); }
+
+			if (model != null && model.Ok && string.Equals(model.AnimationPath, animationPath, StringComparison.OrdinalIgnoreCase))
+			{
+				_models[templatePath] = model;
+				return model;
+			}
+
+			if (previous != null) _animOverrides[templatePath] = previous;
+			else _animOverrides.Remove(templatePath);
+
+			return null;
+		}
+
+		static bool IsAdditiveShader(string shader)
+		{
+			if (shader.Length == 0) return false;
+			string file = shader.Replace('\\', '/');
+			file = file.Substring(file.LastIndexOf('/') + 1).ToLowerInvariant();
+			return file.Contains("add");
 		}
 
 		ActorModel Build(string templatePath)
@@ -128,6 +167,13 @@ namespace UbiArtExplorer.Scenes
 				banksById[entry.Id] = bank;
 				texturesById[entry.Id] = texture;
 
+				if (entry.Shader.Length > 0)
+				{
+					string shaderName = entry.Shader.Substring(entry.Shader.LastIndexOf('/') + 1);
+					if (!model.Notes.Contains("shader " + shaderName)) model.Notes.Add("shader " + shaderName);
+					if (IsAdditiveShader(entry.Shader)) model.AdditiveTextures.Add(texture);
+				}
+
 				uint own = bank.BankId.StringID;
 				if (!banksById.TryGetValue(own, out AnimPatchBank? known)) { banksById[own] = bank; texturesById[own] = texture; }
 				else if (!ReferenceEquals(known, bank))
@@ -136,18 +182,29 @@ namespace UbiArtExplorer.Scenes
 
 			if (banksById.Count == 0) { model.Error = "no pack / texture could be loaded"; return model; }
 
-			// ---- animation: the template's default one, otherwise the first that loads
+			// ---- animation: the one the user picked, else the template's default, otherwise the best rest pose
 			// The template's default-animation field is often a constant that names none of its animations
 			// (Jacquouille, Luchador...), and the first animation in the file is usually an odd one (sucked,
-			// an attack), so without a match the rest are ranked by how much they look like a rest pose.
-			var candidates = new List<(uint Hash, string Path)>();
+			// an attack), so without a match the rest are ranked by how much they look like a rest pose
+			// (shorter names first when two look equally neutral: "idle" before "idle_to_attack_left").
 			string? preferred = info.DefaultAnimationPath;
-			if (preferred != null) candidates.Add((info.DefaultAnimation, preferred));
-			candidates.AddRange(info.Animations
-				.Where(a => a.Path != preferred)
+			_animOverrides.TryGetValue(templatePath, out string? forced);
+
+			var ranked = info.Animations
 				.Select((a, i) => (Anim: a, Index: i, Score: RestPoseScore(a.Path)))
-				.OrderBy(x => x.Score).ThenBy(x => x.Index)
-				.Select(x => x.Anim));
+				.OrderBy(x => x.Score).ThenBy(x => x.Anim.Path.Length).ThenBy(x => x.Index)
+				.Select(x => x.Anim)
+				.ToList();
+
+			var candidates = new List<(uint Hash, string Path)>();
+			if (forced != null) candidates.Add((0u, forced));
+			if (preferred != null && preferred != forced) candidates.Add((info.DefaultAnimation, preferred));
+			candidates.AddRange(ranked.Where(a => a.Path != preferred && a.Path != forced));
+
+			model.AnimationChoices = new List<string>();
+			if (preferred != null) model.AnimationChoices.Add(preferred);
+			model.AnimationChoices.AddRange(ranked.Select(a => a.Path));
+			model.AnimationChoices = model.AnimationChoices.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
 			AnimTrack? track = null;
 
@@ -157,7 +214,10 @@ namespace UbiArtExplorer.Scenes
 				if (track == null || track.Bml.Count == 0) { track = null; continue; }
 
 				model.AnimationName = candidate.Path.Substring(candidate.Path.LastIndexOf('/') + 1);
-				if (preferred == null || candidate.Path != preferred)
+				model.AnimationPath = candidate.Path;
+				model.AnimationIsDefault = preferred != null && candidate.Path == preferred;
+
+				if (forced == null && (preferred == null || candidate.Path != preferred))
 					model.Notes.Add("template default animation not in its list, used " + model.AnimationName);
 				break;
 			}
@@ -195,21 +255,32 @@ namespace UbiArtExplorer.Scenes
 			return model;
 		}
 
-		// Lower = closer to a neutral pose: stand, then *_stand, then anything with stand/idle, then the rest.
+		// Lower = closer to a neutral pose: stand / idle / wait, then *_stand, then anything with stand/idle/wait,
+		// then loops and floating / sleeping poses, then the rest. Action and transition names count as "bad".
 		static int RestPoseScore(string path)
 		{
 			string stem = System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
 
 			string[] unwanted = { "uturn", "turn", "to_", "_to", "hit", "appear", "attack", "death", "dead", "die",
-								  "laugh", "stun", "run", "walk", "jump", "fall", "sucked", "dialog", "cine", "torture" };
+								  "laugh", "stun", "run", "walk", "jump", "fall", "sucked", "dialog", "cine", "torture",
+								  "spawn", "intro", "outro", "shoot", "throw", "explo", "burn", "swim", "climb",
+								  "scared", "panic", "hurt", "damage", "smash", "crash", "destroy", "wakeup", "wake_up" };
 			bool bad = unwanted.Any(w => stem.Contains(w));
 
-			if (stem == "stand" || stem == "idle") return 0;
-			if (!bad && (stem.EndsWith("_stand") || stem.EndsWith("_idle"))) return 1;
-			if (!bad && (stem.Contains("stand") || stem.Contains("idle"))) return 2;
-			if (stem.Contains("stand") || stem.Contains("idle")) return 3;
-			if (stem.Contains("loop")) return 4;
-			return 5;
+			string[] calm = { "stand", "idle", "wait" };
+			bool calmName = calm.Any(w => stem.Contains(w));
+
+			if (stem == "stand" || stem == "idle" || stem == "wait") return 0;
+			if (!bad && (stem.EndsWith("_stand") || stem.EndsWith("_idle") || stem.EndsWith("_wait"))) return 1;
+			if (!bad && calmName) return 2;
+			if (calmName) return 3;
+
+			string[] loops = { "loop", "float", "hover", "sleep", "breath", "neutral", "static", "default" };
+			bool loopName = loops.Any(w => stem.Contains(w));
+
+			if (!bad && loopName) return 4;
+			if (loopName) return 5;
+			return bad ? 7 : 6;
 		}
 
 		AnimSkeleton? LoadSkeleton(string ubiPath)

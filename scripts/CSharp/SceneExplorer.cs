@@ -89,7 +89,8 @@ public partial class SceneExplorer : Control
 		public bool NoGeometry;             // frieze with no baked mesh (collision-only or unknown layout): not drawn
 		public float X, Y, Z, ScaleX = 1f, ScaleY = 1f, Angle;
 		public ActorModel? Model;           // posed actor (kept so it can be animated)
-		public int Priority;                // render priority of its surfaces
+		public int Rank;                    // position in the back-to-front draw order (0 = farthest)
+		public readonly List<MeshInstance3D> Layers = new();   // one per texture run of a posed actor
 		public int LastTick = -1;           // animation tick the mesh was last built for
 
 		public Node3D? Node;
@@ -127,6 +128,9 @@ public partial class SceneExplorer : Control
 	bool _loadingActors;
 	ActorLoader? _actorLoader;
 	CheckBox _animate = null!;
+	CheckBox _sortCentre = null!;
+	OptionButton _animPicker = null!;
+	bool _suppressAnimPick;
 	double _animClock;
 	int _animCursor;
 	CheckBox _ortho = null!;
@@ -253,8 +257,30 @@ public partial class SceneExplorer : Control
 
 		var toggles3 = new HBoxContainer();
 		left.AddChild(toggles3);
-		_animate = new CheckBox { Text = "Animate actors", ButtonPressed = false, TooltipText = "Plays each posed actor's default animation. Only actors in view are updated, a few per frame." };
+		_animate = new CheckBox { Text = "Animate actors", ButtonPressed = false, TooltipText = "Plays each posed actor's animation. Only actors in view are updated, a few per frame. Switching it off returns every actor to frame 0." };
+		_animate.Toggled += on => { if (!on) ResetPoses(); };
 		toggles3.AddChild(_animate);
+		_sortCentre = new CheckBox
+		{
+			Text = "Sort friezes by mesh centre",
+			ButtonPressed = false,
+			TooltipText = "Off (default): a frieze is layered at its own Z, so a deep ground (vertices spread over several Z units) sits behind what stands on it.\nOn: layered at the middle of its baked mesh depth, as before."
+		};
+		_sortCentre.Toggled += _ => AssignDrawOrder();
+		toggles3.AddChild(_sortCentre);
+
+		var animBar = new HBoxContainer();
+		left.AddChild(animBar);
+		animBar.AddChild(new Label { Text = "Animation" });
+		_animPicker = new OptionButton
+		{
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			ClipText = true,
+			Disabled = true,
+			TooltipText = "Animation the selected posed actor is shown in (every copy of its template changes). The first entry is the template's default."
+		};
+		_animPicker.ItemSelected += OnAnimationPicked;
+		animBar.AddChild(_animPicker);
 
 		_filter = new LineEdit { PlaceholderText = "Filter by name or template" };
 		_filter.TextChanged += _ => Refresh();
@@ -488,6 +514,58 @@ public partial class SceneExplorer : Control
 			child.QueueFree();
 	}
 
+	// One global back-to-front order for everything. Render priority only has 256 steps (the old
+	// round(Z * 8) merged nearby layers and clamped everything past |Z| = 15), so priority stays 0
+	// and the order comes from SortingOffset instead: a larger offset is drawn later (on top).
+	const float RankStep = 1000f;
+
+	void AssignDrawOrder()
+	{
+		// A frieze is layered at its own world Z by default. Ground friezes carry baked vertex depths of up to 7.5
+		// (groundsandy: Z -7.5, vertices 0..7.5), so using the middle of the mesh put floors in front of the props
+		// standing on them. The toggle restores the old key (Center.Z = middle of the baked vertex depth).
+		// OrderBy is stable, so equal depths keep their file order (friezes before actors).
+		bool centre = _sortCentre != null && _sortCentre.ButtonPressed;
+		var ordered = _all.OrderBy(i => i.Z + (centre ? i.Center.Z : 0f)).ThenBy(i => i.IsFrieze ? 0 : 1).ToList();
+
+		for (int rank = 0; rank < ordered.Count; rank++)
+		{
+			Item item = ordered[rank];
+			item.Rank = rank;
+			if (item.Body != null) SetDrawOrder(item.Body, rank * RankStep);
+
+			for (int k = 0; k < item.Layers.Count; k++)
+				SetDrawOrder(item.Layers[k], rank * RankStep + k);
+		}
+	}
+
+	static void SetDrawOrder(MeshInstance3D instance, float offset)
+	{
+		instance.SortingUseAabbCenter = false;
+		instance.SortingOffset = offset;
+	}
+
+	// A mesh instance sorts as one object, so each texture run of an actor gets its own instance.
+	static void SetActorDraws(Item item, List<ActorPoser.PatchDraw> draws)
+	{
+		if (item.Body == null) return;
+		List<ArrayMesh> meshes = BuildActorMeshes(draws, item.Model);
+		item.Body.Mesh = null;
+
+		while (item.Layers.Count < meshes.Count)
+		{
+			var layer = new MeshInstance3D();
+			item.Body.AddChild(layer);
+			item.Layers.Add(layer);
+		}
+
+		for (int k = 0; k < item.Layers.Count; k++)
+		{
+			item.Layers[k].Mesh = k < meshes.Count ? meshes[k] : null;
+			SetDrawOrder(item.Layers[k], item.Rank * RankStep + k);
+		}
+	}
+
 	void BuildItemNode(Item item)
 	{
 		var node = new Node3D
@@ -603,9 +681,8 @@ public partial class SceneExplorer : Control
 		// Only untextured placeholders are forced on top when selected; real art keeps its place in the order.
 		bool onTop = selected && item.Texture == null;
 		item.Material.NoDepthTest = onTop;
-		// Transparent meshes are sorted by node origin, which is wrong for big friezes. UbiArt draws
-		// back to front by Z, so use Z as the render priority (farther = drawn first).
-		item.Material.RenderPriority = onTop ? 127 : Mathf.Clamp((int)Mathf.Round(item.Z * 8f), -120, 120);
+		// Draw order comes from AssignDrawOrder; priority only lifts a selected placeholder.
+		item.Material.RenderPriority = onTop ? 127 : 0;
 
 		UpdateOutline(item, selected);
 	}
@@ -988,6 +1065,8 @@ public partial class SceneExplorer : Control
 			foreach (Item item in _all)
 				BuildItemNode(item);
 
+			AssignDrawOrder();
+
 			// First scene of the session: guess the asset folder from the scene's location.
 			if (_assetRoot.Length == 0)
 			{
@@ -1003,6 +1082,7 @@ public partial class SceneExplorer : Control
 			_preview.Texture = null;
 
 			Refresh();
+			UpdateAnimPicker();
 			_yaw = 0f;     // start in the 2D game view
 			_pitch = 0f;
 			FitView();
@@ -1091,6 +1171,7 @@ public partial class SceneExplorer : Control
 
 		ShowInfo();
 		ShowAssets();
+		UpdateAnimPicker();
 	}
 
 	string _itemInfo = "";
@@ -1395,6 +1476,7 @@ public partial class SceneExplorer : Control
 
 			GD.Print(report);
 			if (manual || built > 0 || failedTemplates.Count > 0) _info.Text = report;
+			UpdateAnimPicker();
 		}
 		catch (Exception e)
 		{
@@ -1412,9 +1494,8 @@ public partial class SceneExplorer : Control
 		if (item.Body == null || item.Node == null || model.Template == null) return;
 
 		item.Body.MaterialOverride = null;   // every surface carries its own material
-		item.Priority = Mathf.Clamp((int)Mathf.Round(item.Z * 8f), -120, 100);
-		item.Body.Mesh = BuildActorMesh(model.Draws, item.Priority);
-		item.Model = model;
+		item.Model = model;                  // before SetActorDraws: the meshes need the model's blend info
+		SetActorDraws(item, model.Draws);
 		item.HasModel = true;
 
 		Vector3 half = (model.Max - model.Min) / 2f;
@@ -1428,23 +1509,27 @@ public partial class SceneExplorer : Control
 		bool flip = item.Flipped ^ info.Flip;
 		item.Node.Scale = new Vector3((flip ? -1f : 1f) * sx, sy, 1f);
 
-		item.ModelInfo = "model: " + model.AnimationName + " frame 0, " + model.Draws.Count + " patches, size " +
+		item.ModelInfo = "model: " + model.AnimationName + " (" + (model.AnimationIsDefault ? "template default" : "guessed or chosen") + ", " +
+						 model.AnimationChoices.Count + " animations) frame 0, " + model.Draws.Count + " patches, size " +
 						 (model.Max.X - model.Min.X).ToString("F2") + " x " + (model.Max.Y - model.Min.Y).ToString("F2") +
+						 "\ntemplate scale (" + info.ScaleX.ToString("F2") + ", " + info.ScaleY.ToString("F2") + ")" + (info.Flip ? " flip" : "") +
 						 (model.Notes.Count > 0 ? "\n" + string.Join("\n", model.Notes) : "");
 
 		UpdateNodeVisible(item);
 	}
 
-	// One surface per run of patches that share a texture, in draw order (back to front); each surface
-	// gets the next render priority so Godot keeps that order.
-	static ArrayMesh BuildActorMesh(List<ActorPoser.PatchDraw> draws, int basePriority)
+	// One mesh per run of patches that share a texture, in draw order (back to front). Each patch keeps its
+	// bone alpha (fades, hidden alternates) as vertex alpha, like the animation preview does; textures of
+	// additive banks (glows, fx) are blended additively.
+	static List<ArrayMesh> BuildActorMeshes(List<ActorPoser.PatchDraw> draws, ActorModel? model)
 	{
-		var mesh = new ArrayMesh();
-		int index = 0, surfaceCount = 0;
+		var meshes = new List<ArrayMesh>();
+		int index = 0;
 
 		while (index < draws.Count)
 		{
 			Texture2D texture = draws[index].Texture;
+			bool additive = model != null && model.AdditiveTextures.Contains(texture);
 
 			var surface = new SurfaceTool();
 			surface.Begin(Mesh.PrimitiveType.Triangles);
@@ -1454,15 +1539,18 @@ public partial class SceneExplorer : Control
 				ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
 				CullMode = BaseMaterial3D.CullModeEnum.Disabled,
 				Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-				RenderPriority = Mathf.Clamp(basePriority + surfaceCount, -128, 127)
+				VertexColorUseAsAlbedo = true,
+				BlendMode = additive ? BaseMaterial3D.BlendModeEnum.Add : BaseMaterial3D.BlendModeEnum.Mix
 			});
 
 			while (index < draws.Count && ReferenceEquals(draws[index].Texture, texture))
 			{
 				var draw = draws[index];
+				var tint = new Color(1f, 1f, 1f, draw.Alpha);
 
 				for (int i = 0; i < draw.Vertices.Count; i++)
 				{
+					surface.SetColor(tint);
 					surface.SetUV(draw.UVs[i]);
 					surface.AddVertex(draw.Vertices[i]);
 				}
@@ -1470,11 +1558,93 @@ public partial class SceneExplorer : Control
 				index++;
 			}
 
-			surface.Commit(mesh);
-			surfaceCount++;
+			meshes.Add(surface.Commit());
 		}
 
-		return mesh;
+		return meshes;
+	}
+
+	// ------------------------------------------------------------------ animation picker
+
+	// Fills the dropdown with the animations of the selected actor's template.
+	void UpdateAnimPicker()
+	{
+		if (_animPicker == null) return;
+
+		_suppressAnimPick = true;
+		_animPicker.Clear();
+
+		ActorModel? model = _selectedItem?.Model;
+
+		if (model == null || model.Template == null || model.AnimationChoices.Count == 0)
+		{
+			_animPicker.Disabled = true;
+			_suppressAnimPick = false;
+			return;
+		}
+
+		string? defaultPath = model.Template.DefaultAnimationPath;
+		int current = 0;
+
+		for (int i = 0; i < model.AnimationChoices.Count; i++)
+		{
+			string path = model.AnimationChoices[i];
+			string name = path.Substring(path.LastIndexOf('/') + 1);
+			if (name.EndsWith(".anm", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
+
+			_animPicker.AddItem(name + (defaultPath != null && path == defaultPath ? "  (default)" : ""));
+
+			if (string.Equals(path, model.AnimationPath, StringComparison.OrdinalIgnoreCase)) current = i;
+		}
+
+		_animPicker.Select(current);
+		_animPicker.Disabled = false;
+		_suppressAnimPick = false;
+	}
+
+	// Re-poses every copy of the selected actor's template with the picked animation.
+	void OnAnimationPicked(long index)
+	{
+		Item? selected = _selectedItem;
+		if (_suppressAnimPick || selected == null || selected.Model == null || _actorLoader == null) return;
+
+		List<string> choices = selected.Model.AnimationChoices;
+		if (index < 0 || index >= choices.Count) return;
+
+		string source = selected.Source;
+		ActorModel? model = _actorLoader.Reanimate(source, choices[(int)index]);
+
+		if (model == null)
+		{
+			_info.Text = "That animation could not be loaded: " + choices[(int)index];
+			UpdateAnimPicker();
+			return;
+		}
+
+		foreach (Item other in _all)
+		{
+			if (other.Model == null || !string.Equals(other.Source, source, StringComparison.OrdinalIgnoreCase)) continue;
+
+			other.LastTick = -1;
+			ApplyModel(other, model);
+		}
+
+		ShowInfo();
+		UpdateAnimPicker();
+	}
+
+	// Animate off: back to the frame 0 pose, and the next start begins at frame 0 again.
+	void ResetPoses()
+	{
+		_animClock = 0;
+
+		foreach (Item item in _all)
+		{
+			if (item.Model == null || item.Body == null) continue;
+
+			item.LastTick = -1;
+			SetActorDraws(item, item.Model.Draws);
+		}
 	}
 
 	// ------------------------------------------------------------------ actor animation
@@ -1510,7 +1680,7 @@ public partial class SceneExplorer : Control
 			item.LastTick = tick;
 
 			if (draws != null && draws.Count > 0)
-				item.Body.Mesh = BuildActorMesh(draws, item.Priority);
+				SetActorDraws(item, draws);
 
 			if (clock.Elapsed.TotalMilliseconds > AnimBudgetMs)
 			{

@@ -93,6 +93,7 @@ public partial class Main : Control
 			_legendsMode = true;
 			s_legendsMode = true;
 			s_zalAlphaDivisor = 255.0f; // Legends: ubi-canvas /255
+			_fadeSpinBox?.SetValueNoSignal(s_zalAlphaDivisor);
 		}
 
 		return result;
@@ -127,6 +128,39 @@ public partial class Main : Control
 	// World transforms of the skeleton for the current frame. Template root
 	// bones attach to these so parts stay connected to their skeleton parent.
 	private BoneTransform[]? _skeletonTransforms;
+
+	// Origins / Jungle Run: one bone length per skeleton bone, taken from the templates active in the current
+	// BML entry (bone length * SizeMultiplier), as ubi-canvas' UpdateBoneLength does. Without it the joints are
+	// placed with the skeleton's rest lengths while the patches are scaled with their own pack's, so packs with
+	// other bone lengths (Livingstone's death / face sets) come out stretched. Same switch as ActorPoser.
+	private static bool s_useActiveBoneLengths = true;
+	private Dictionary<int, float>? _boneLengthOverride;
+	private SpinBox? _fadeSpinBox;
+
+	private void ApplyActiveBoneLengths(List<(AnimPatchBank Bank, int Index, uint TemplateId)> active)
+	{
+		_boneLengthOverride = null;
+		_skeletonTransforms = null;
+		_transformCache.Clear();
+
+		if (s_legendsMode || !s_useActiveBoneLengths || _currentSkeleton == null) return;
+
+		var lengths = new Dictionary<int, float>();
+
+		foreach (var item in active)
+		{
+			AnimTemplate template = item.Bank.Templates[item.Index];
+			int count = Math.Min(template.Bones.Length, template.BonesDyn.Length);
+
+			for (int j = 0; j < count; j++)
+			{
+				if (TryFindSkeletonIndex(template.Bones[j], out int skeletonIndex, out _) && !lengths.ContainsKey(skeletonIndex))
+					lengths[skeletonIndex] = template.BonesDyn[j].BoneLength * template.SizeMultiplier;
+			}
+		}
+
+		_boneLengthOverride = lengths;
+	}
 
 	// The camera fit is computed once per animation/template so the
 	// character does not rescale every frame.
@@ -797,6 +831,7 @@ public partial class Main : Control
 			"255 is the Legends scale; try 100 / 64 / 50 and compare with the game.";
 
 		SpinBox fadeSpinBox = new SpinBox();
+		_fadeSpinBox = fadeSpinBox;
 		fadeSpinBox.MinValue = 1.0;
 		fadeSpinBox.MaxValue = 1000.0;
 		fadeSpinBox.Step = 1.0;
@@ -806,6 +841,22 @@ public partial class Main : Control
 		fadeRow.AddChild(fadeLabel);
 		fadeRow.AddChild(fadeSpinBox);
 		animationLayout.AddChild(fadeRow);
+
+		CheckBox activeLengthsBox = new CheckBox
+		{
+			Text = "Origins: use active bone lengths",
+			ButtonPressed = s_useActiveBoneLengths,
+			TooltipText = "Fixes stretched limbs when a pack has other bone lengths than the skeleton. Untick if parts fly apart."
+		};
+		activeLengthsBox.Toggled += on =>
+		{
+			s_useActiveBoneLengths = on;
+			_transformCache.Clear();
+			_skeletonTransforms = null;
+			if (_playbackPaused && _selectedAnimation != null)
+				BuildSelectedTemplatePreview(_selectedTemplateIndex);
+		};
+		animationLayout.AddChild(activeLengthsBox);
 
 		_frameSlider = new HSlider();
 		_frameSlider.MinValue = 0.0;
@@ -1030,6 +1081,7 @@ public partial class Main : Control
 		_legendsMode = false;
 		s_legendsMode = false;
 		s_zalAlphaDivisor = OriginsZalAlphaDivisor; // Origins/RJR: keys bottom out at -49
+		_fadeSpinBox?.SetValueNoSignal(s_zalAlphaDivisor);
 		_selectedPackPath = null;
 		_currentBank = null;
 		_currentSkeleton = null;
@@ -1042,6 +1094,7 @@ public partial class Main : Control
 		_overlayBank = null;
 		_transformCache.Clear();
 		_loadedBanks.Clear();
+		_ownerTextureCache.Clear();
 		_loadedAnimations.Clear();
 		_loadedSkeletons.Clear();
 		_animationSkeletonNames.Clear();
@@ -2108,6 +2161,7 @@ public partial class Main : Control
 	// together, so a bank is never drawn with another bank's atlas.
 	private void RebuildPreviewTextures()
 	{
+		_ownerTextureCache.Clear();
 		_previewBanksById.Clear();
 		_previewTexturesByBankId.Clear();
 		_previewDisplayBank = null;
@@ -3174,6 +3228,31 @@ public partial class Main : Control
 		return count > 0 ? sum / count : 0.0f;
 	}
 
+	// Texture of one specific loaded PBK (by file name), cached. Used for patches that name their own pack.
+	private readonly Dictionary<AnimPatchBank, Texture2D?> _ownerTextureCache = new();
+
+	private bool TryGetOwnerBankTexture(AnimPatchBank bank, out Texture2D texture)
+	{
+		if (!_ownerTextureCache.TryGetValue(bank, out Texture2D? cached))
+		{
+			cached = null;
+
+			foreach (KeyValuePair<string, AnimPatchBank> entry in _loadedBanks)
+			{
+				if (!ReferenceEquals(entry.Value, bank)) continue;
+
+				string? file = FindMatchingTexture(GetPbkBaseName(entry.Key));
+				if (file != null) cached = LoadCachedTexture(file);
+				break;
+			}
+
+			_ownerTextureCache[bank] = cached;
+		}
+
+		texture = cached!;
+		return cached != null;
+	}
+
 	// Appends every patch of one template as an individually sortable draw.
 	// Returns how many patches produced geometry.
 	private int CollectTemplateSurfaces(
@@ -3211,7 +3290,20 @@ public partial class Main : Control
 			{
 			uint targetBankId = patch.BankId.StringID;
 
-			if (!banksById.TryGetValue(targetBankId, out AnimPatchBank targetBank))
+			// Origins / Jungle Run: every skin pack of an actor (a1, c1, f1, f2...) carries the SAME header
+			// bank id, so a lookup by id alone returns whichever pack was registered, and the patch gets the
+			// wrong atlas and template table. A patch that names its own pack's id belongs to the owner bank.
+			AnimPatchBank? targetBankOrNull = null;
+			Texture2D? targetTextureOrNull = null;
+
+			if (ownerBank.BankId.StringID == targetBankId &&
+				TryGetOwnerBankTexture(ownerBank, out Texture2D ownerTexture))
+			{
+				targetBankOrNull = ownerBank;
+				targetTextureOrNull = ownerTexture;
+			}
+
+			if (targetBankOrNull == null && !banksById.TryGetValue(targetBankId, out targetBankOrNull))
 			{
 				WarnOnce(
 					"Skipping patch " + patchIndex +
@@ -3222,7 +3314,9 @@ public partial class Main : Control
 				continue;
 			}
 
-			if (!texturesByBankId.TryGetValue(targetBankId, out Texture2D targetTexture))
+			AnimPatchBank targetBank = targetBankOrNull!;
+
+			if (targetTextureOrNull == null && !texturesByBankId.TryGetValue(targetBankId, out targetTextureOrNull))
 			{
 				WarnOnce(
 					"Skipping patch " + patchIndex +
@@ -3232,6 +3326,8 @@ public partial class Main : Control
 
 				continue;
 			}
+
+			Texture2D targetTexture = targetTextureOrNull!;
 
 			if (patch.TemplateIndex >= targetBank.Templates.Length)
 			{
@@ -3592,6 +3688,10 @@ public partial class Main : Control
 	{
 		List<PatchDraw> draws = new();
 
+		_boneLengthOverride = null;
+		_skeletonTransforms = null;
+		_transformCache.Clear();
+
 		CollectTemplateSurfaces(
 			ownerBank,
 			ownerTemplateIndex,
@@ -3709,6 +3809,7 @@ public partial class Main : Control
 
 		List<PatchDraw> surfaces = new();
 		HashSet<(AnimPatchBank Bank, int Template)> drawnTemplates = new();
+		var resolved = new List<(AnimPatchBank Bank, int Index, uint TemplateId)>();
 		int builtParts = 0;
 
 		Log("");
@@ -3863,6 +3964,17 @@ public partial class Main : Control
 			if (!drawnTemplates.Add((bank, templateIndex)))
 				continue;
 
+			resolved.Add((bank, templateIndex, entry.TemplateId));
+		}
+
+		// bone lengths depend on which templates are active, so they are settled before anything is posed
+		ApplyActiveBoneLengths(resolved);
+
+		foreach (var item in resolved)
+		{
+			AnimPatchBank bank = item.Bank;
+			int templateIndex = item.Index;
+
 			Log(
 				"Resolved template index: ", templateIndex,
 				" | PBK bank: 0x",
@@ -3887,7 +3999,7 @@ public partial class Main : Control
 				// Drop only this part; keep building the rest.
 				WarnOnce(
 					"Skipped template " + templateIndex + " (0x" +
-					entry.TemplateId.ToString("X8") + "): " +
+					item.TemplateId.ToString("X8") + "): " +
 					templateException.Message);
 			}
 
@@ -4786,7 +4898,9 @@ public partial class Main : Control
 				pos,
 				angle,
 				scale,
-				dyn.BoneLength
+				_boneLengthOverride != null && _boneLengthOverride.TryGetValue(i, out float activeLength)
+					? activeLength
+					: dyn.BoneLength
 			);
 
 			visiting[i] = false;
@@ -4982,7 +5096,7 @@ public partial class Main : Control
 		{
 			results[index] = BuildBoneTransformFromSkeleton(
 				skeletonBone,
-				boneLength
+				s_legendsMode || !s_useActiveBoneLengths ? boneLength : skeletonBone.BoneLength
 			);
 
 			calculating[index] = false;
@@ -5343,6 +5457,7 @@ public partial class Main : Control
 		_skeletonTagLookup = new Dictionary<string, int>();
 		_skeletonParents = new int[skeleton.Bones.Length];
 		_skeletonTransforms = null;
+		_boneLengthOverride = null;
 		_transformCache.Clear();
 
 		for (int i = 0; i < skeleton.Bones.Length; i++)
